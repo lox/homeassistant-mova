@@ -1,19 +1,21 @@
-# MOVA mower status
+# MOVA for Home Assistant
 
-Read the state and battery of one LiDAX Ultra 2000 AWD from MOVAhome without installing Home Assistant or Homebridge. This is an unofficial, read-only check for an Australian account on the Singapore server. That combination still needs verification with a real mower.
+The first goal is to show a LiDAX Ultra 2000 AWD’s state and battery in Home Assistant. There’s no installable integration yet. The [read-only status checker](tools/status) tests MOVAhome access independently, so you can diagnose sign-in without restarting Home Assistant.
+
+The checker uses an Australian account country and the Singapore server. That combination still needs verification with a real mower.
 
 ## Try it offline
 
 Use Node.js 22 or newer, npm and Bash. The tests simulate cloud responses and need no account.
 
 ```sh
-npm ci --ignore-scripts
-npm test
+npm --prefix tools/status ci --ignore-scripts
+npm --prefix tools/status test
 ```
 
 ## Check your mower
 
-Run `npm start` in a private terminal. Enter your MOVAhome email and password at the hidden prompts. The checker uses [homebridge-mova](https://github.com/Gh0str1s3n/homebridge-mova) to sign in once. It does not save credentials or tokens to disk.
+Run `npm --prefix tools/status start` in a private terminal. Enter your MOVAhome email and password at the hidden prompts. The checker uses [homebridge-mova](https://github.com/Gh0str1s3n/homebridge-mova) to sign in once. It does not save credentials or tokens to disk.
 
 Example from the offline test:
 

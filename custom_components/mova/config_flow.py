@@ -22,6 +22,7 @@ class MovaFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_user(self, user_input=None):
         errors = {}
+        detail = ""
         if user_input is not None:
             try:
                 client = await make_client(self.hass, user_input)
@@ -32,8 +33,10 @@ class MovaFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "invalid_auth"
             except InventoryError:
                 errors["base"] = "inventory"
-            except CloudError:
+            except CloudError as exc:
                 errors["base"] = "cannot_connect"
+                stage = "Device discovery" if client.expires else "Sign-in"
+                detail = f"{stage}: {exc}."
             else:
                 await self.async_set_unique_id(did)
                 if self.source == SOURCE_REAUTH:
@@ -45,4 +48,9 @@ class MovaFlow(ConfigFlow, domain=DOMAIN):
                 self._abort_if_unique_id_configured()
                 self.hass.data.setdefault(DOMAIN, {})[did] = client
                 return self.async_create_entry(title=NAME, data=user_input)
-        return self.async_show_form(step_id="user", data_schema=SCHEMA, errors=errors)
+        return self.async_show_form(
+            step_id="user",
+            data_schema=SCHEMA,
+            errors=errors,
+            description_placeholders={"detail": detail},
+        )

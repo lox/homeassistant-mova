@@ -6,7 +6,13 @@ import re
 import time
 from pathlib import Path
 
-from aiohttp import ClientError, ClientSession, ClientTimeout
+from aiohttp import (
+    ClientConnectorDNSError,
+    ClientError,
+    ClientSession,
+    ClientSSLError,
+    ClientTimeout,
+)
 
 BASE = "https://sg.iot.mova-tech.com:13267"
 MODEL = "mova.mower.g2584a"
@@ -51,12 +57,20 @@ class Cloud:
                 if response.status in (401, 403):
                     raise Rejected
                 if response.status != 200:
-                    raise CloudError
+                    raise CloudError(f"HTTP {response.status}")
                 body = await response.json(content_type=None)
-        except (TimeoutError, ClientError, ValueError) as exc:
-            raise CloudError from exc
+        except TimeoutError:
+            raise CloudError("request timed out") from None
+        except ClientConnectorDNSError:
+            raise CloudError("DNS lookup failed") from None
+        except ClientSSLError:
+            raise CloudError("TLS connection failed") from None
+        except ClientError:
+            raise CloudError("connection failed") from None
+        except ValueError:
+            raise CloudError("invalid JSON") from None
         if not isinstance(body, dict):
-            raise CloudError
+            raise CloudError("unexpected response format")
         return body
 
     async def _login(self):
@@ -83,7 +97,7 @@ class Cloud:
         if isinstance(ttl, str) and re.fullmatch(r"[0-9]{1,10}", ttl):
             ttl = int(ttl)
         if type(ttl) not in (int, float) or ttl <= 0:
-            raise CloudError
+            raise CloudError("invalid session lifetime")
         self.headers["dreame-auth"] = f"bearer {token}"
         self.expires = time.monotonic() + ttl * 0.9
 
@@ -105,15 +119,22 @@ class Cloud:
             data = reply["data"]
             page = data.get("page") or data["data"]["page"]
             records = page["records"]
+            if not isinstance(records, list):
+                raise CloudError("invalid device list")
+            total = page.get("total", len(records))
+            if isinstance(total, str) and re.fullmatch(r"[0-9]{1,10}", total):
+                total = int(total)
+            if type(total) is not int or total < len(records):
+                raise CloudError("invalid device count")
             matches = [d for d in records if d.get("model") == MODEL]
-            if len(matches) != 1 or page.get("total", len(records)) > len(records):
+            if len(matches) != 1 or total > len(records):
                 raise InventoryError
             device = matches[0]
             if not device.get("did"):
                 raise InventoryError
             shard = (device.get("bindDomain") or "").split(".")[0]
-        except (KeyError, AttributeError, TypeError) as exc:
-            raise CloudError from exc
+        except (KeyError, AttributeError, TypeError):
+            raise CloudError("unexpected device list format") from None
         self.shard = shard if re.fullmatch(r"[0-9]+", shard) else "20000"
         return str(device["did"])
 

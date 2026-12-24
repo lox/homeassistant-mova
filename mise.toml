@@ -1,0 +1,15 @@
+[tools]
+node = "24"
+
+[tasks.setup]
+description = "Install the status checker's locked dependencies"
+run = "npm --prefix tools/status ci --ignore-scripts"
+
+[tasks.test]
+description = "Test the checker against simulated MOVAhome responses"
+run = "npm --prefix tools/status test"
+
+[tasks.status]
+description = "Sign in to MOVAhome once and read mower status"
+raw = true
+run = "npm --prefix tools/status start"

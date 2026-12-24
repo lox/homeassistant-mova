@@ -19,22 +19,22 @@ mise run test
 
 `mise install` provides Node.js 24 and npm. If you already have Node.js 22.12+ and npm, you can skip mise and run `npm --prefix tools/status ci --ignore-scripts` followed by `npm --prefix tools/status test`.
 
-The successful test simulates this result:
-
-```text
-MOVAhome: signed in (AU / Singapore)
-Found LiDAX Ultra 2000 AWD
-State: charging | Battery: 73%
-```
-
 ## Read a real mower
 
-The checker currently sends **Australia** as the account country and connects to the **Singapore** server. This combination hasn’t been verified with a real mower. If your account is registered elsewhere, skip this step.
+The checker sends **Australia** as the account country and connects to the **Singapore** server. If your account is registered elsewhere, skip this step.
 
 Run the following in a private terminal (or use `npm --prefix tools/status start` without mise). Enter your MOVAhome email and password at the hidden prompts.
 
 ```sh
 mise run status
+```
+
+This is the output from a real LiDAX Ultra 2000 AWD with an Australian account:
+
+```text
+MOVAhome: signed in (AU / Singapore)
+Found LiDAX Ultra 2000 AWD
+State: charged | Battery: 100%
 ```
 
 The checker uses [homebridge-mova](https://github.com/Gh0str1s3n/homebridge-mova) to sign in once per run. You don't need Homebridge. The checker doesn't save credentials or tokens to disk.

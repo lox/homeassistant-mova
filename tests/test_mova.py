@@ -1,0 +1,134 @@
+"""Exercise Core's config flow and state machine without a live account."""
+
+from unittest.mock import patch
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from homeassistant import bootstrap, config_entries, core, loader
+from homeassistant.setup import async_setup_component
+
+LOGIN = "/dreame-auth/oauth/token"
+LIST = "/dreame-user-iot/iotuserbind/device/listV2"
+READ = "/dreame-iot-com-10000/device/sendCommand"
+MOWER = {
+    "model": "mova.mower.g2584a",
+    "did": "42",
+    "bindDomain": "10000.example.invalid",
+}
+ACCOUNT = {"email": "test+au@example.invalid", "password": "fixture-only"}
+
+
+def reading(state, battery, code=0):
+    return {
+        "code": 0,
+        "data": {
+            "result": [
+                {"did": "other", "siid": 3, "piid": 1, "value": 17},
+                {"did": "42", "siid": 3, "piid": 1, "value": battery, "code": code},
+                {"siid": 2, "piid": 1, "value": state},
+            ]
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_mower(tmp_path, caplog):
+    logins = []
+    reads = []
+    response = web.json_response(reading(13, 100))
+
+    async def handle(request):
+        if request.path == LOGIN:
+            logins.append(await request.post())
+            if len(logins) == 1:
+                return web.Response(status=401, text="private-vendor-message")
+            return web.json_response(
+                {"access_token": "fixture-token", "expires_in": 3600}
+            )
+        assert request.headers["dreame-auth"] == "bearer fixture-token"
+        if request.path == LIST:
+            return web.json_response({"data": {"page": {"records": [MOWER]}}})
+        assert request.path == READ
+        reads.append(await request.json())
+        return response
+
+    app = web.Application()
+    app.router.add_post("/{path:.*}", handle)
+    server = TestServer(app)
+    await server.start_server()
+    hass = core.HomeAssistant(str(tmp_path))
+    loader.async_setup(hass)
+    hass.config.skip_pip = True
+    try:
+        hass.config_entries = config_entries.ConfigEntries(hass, {})
+        await loader.async_get_custom_components(hass)
+        assert await bootstrap.async_load_base_functionality(hass)
+        for domain in ("network", "homeassistant", "persistent_notification"):
+            assert await async_setup_component(hass, domain, {})
+        await hass.async_start()
+        with (
+            patch("custom_components.mova.cloud.BASE", str(server.make_url("/"))[:-1]),
+            patch("custom_components.mova.load_headers", side_effect=dict),
+        ):
+            flow = hass.config_entries.flow
+            result = await flow.async_init("mova", context={"source": "user"})
+            fid = result["flow_id"]
+            result = await flow.async_configure(fid, ACCOUNT)
+            assert result["errors"] == {"base": "invalid_auth"}
+            assert not hass.config_entries.async_entries("mova")
+            assert "private-vendor-message" not in caplog.text
+            print("401: invalid_auth, no entry")
+
+            result = await flow.async_configure(fid, ACCOUNT)
+            await hass.async_block_till_done()
+            entry = result["result"]
+            assert entry.state is config_entries.ConfigEntryState.LOADED
+            (mower,) = hass.states.async_all("lawn_mower")
+            (battery,) = hass.states.async_all("sensor")
+            assert mower.attributes["supported_features"] == 0
+            assert battery.attributes["unit_of_measurement"] == "%"
+
+            def check(activity, percent):
+                actual = tuple(
+                    hass.states.get(s.entity_id).state for s in (mower, battery)
+                )
+                assert actual == (activity, percent)
+                print(*actual)
+
+            check("docked", "100")
+            for response, activity, percent in [
+                (web.json_response(reading(1, 73)), "mowing", "73"),
+                (web.json_response(reading(5, 73, -1)), "returning", "unknown"),
+                (web.Response(status=503), "unavailable", "unavailable"),
+                (web.json_response(reading(6, 0)), "docked", "0"),
+            ]:
+                await entry.runtime_data.async_refresh()
+                check(activity, percent)
+
+            assert len(logins) == 2
+            assert logins[-1]["country"] == "AU"
+            assert len(reads) == 5
+            for call in reads:
+                body = call["data"]
+                assert body["method"] == "get_properties"
+                assert body["params"] == [
+                    {"did": "42", "siid": i, "piid": 1} for i in (2, 3)
+                ]
+            response = web.Response(status=401)
+            await entry.runtime_data.async_refresh()
+            await hass.async_block_till_done()
+            assert len(logins) == 2
+            (reauth,) = flow.async_progress_by_handler("mova")
+            assert reauth["context"]["source"] == "reauth"
+            response = web.json_response(reading(3, 51))
+            result = await flow.async_configure(reauth["flow_id"], ACCOUNT)
+            assert result["reason"] == "reauth_successful"
+            await hass.async_block_till_done()
+            assert len(logins) == 3
+            check("paused", "51")
+            await hass.config_entries.async_unload(entry.entry_id)
+            assert entry.state is config_entries.ConfigEntryState.NOT_LOADED
+    finally:
+        await server.close()
+        await hass.async_stop(force=True)

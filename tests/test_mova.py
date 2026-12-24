@@ -6,6 +6,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from homeassistant import bootstrap, config_entries, core, loader
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.setup import async_setup_component
 
 LOGIN = "/dreame-auth/oauth/token"
@@ -14,6 +15,7 @@ READ = "/dreame-iot-com-10000/device/sendCommand"
 MOWER = {
     "model": "mova.mower.g2584a",
     "did": "42",
+    "ver": "4.3.6_0439",
     "bindDomain": "10000.example.invalid",
 }
 ACCOUNT = {"email": "test+au@example.invalid", "password": "fixture-only"}
@@ -56,6 +58,28 @@ async def test_mower(tmp_path, caplog):
             )
         assert request.path == READ
         reads.append(await request.json())
+        if (
+            len(reads[-1]["data"]["params"]) > 2
+            or reads[-1]["data"]["params"][0]["siid"] == 10001
+        ):
+            if discovery_error:
+                return web.Response(status=discovery_error, text="private-message")
+            return web.json_response(
+                {
+                    "code": 0,
+                    "data": {
+                        "result": [
+                            {"siid": 3, "piid": 1, "value": 83},
+                            {"siid": 3, "piid": 1, "did": "other", "value": 21},
+                            {"siid": 2, "piid": 2, "value": 0},
+                            {"siid": 9, "piid": 2, "code": -1, "value": 90},
+                            {"siid": 6, "piid": 8, "value": [{"url": "private-map"}]},
+                            {"siid": 8, "piid": 2, "value": "private-schedule"},
+                            {"siid": 10001, "piid": 1, "value": False},
+                        ]
+                    },
+                }
+            )
         return response
 
     app = web.Application()
@@ -136,6 +160,40 @@ async def test_mower(tmp_path, caplog):
                 assert body["params"] == [
                     {"did": "42", "siid": i, "piid": 1} for i in (2, 3)
                 ]
+
+            async def discover():
+                return await hass.services.async_call(
+                    "mova", "discover", {}, blocking=True, return_response=True
+                )
+
+            discovery_error = None
+            report = await discover()
+            groups = report["groups"]
+            assert report["firmware"] == "4.3.6_0439"
+            assert groups["status"]["battery"] == 83
+            assert groups["status"]["fault"] == 0
+            assert groups["maintenance"]["blades_left"] == "rejected"
+            assert groups["maintenance"]["blade_time_left"] == "omitted"
+            assert groups["maps"]["map_list"] == {"type": "list", "length": 1}
+            assert groups["camera"]["stream_status"] is False
+            assert "private" not in str(report) and "fixture" not in str(report)
+            assert len(reads[5:]) == 8
+            keys = []
+            for call in reads[5:]:
+                assert call["data"]["method"] == "get_properties"
+                assert len(call["data"]["params"]) <= 8
+                for p in call["data"]["params"]:
+                    assert set(p) == {"did", "siid", "piid"} and p["did"] == "42"
+                    keys.append((p["siid"], p["piid"]))
+            assert len(keys) == len(set(keys)) == 45
+            print("Discovery:", len(keys), "properties in", len(groups), "groups")
+            discovery_error = 429
+            assert (await discover())["stopped_at"] == "status"
+            discovery_error = 401
+            with pytest.raises(HomeAssistantError, match="rejected"):
+                await discover()
+            assert len(reads) == 15 and len(logins) == 5
+            check("docked", "0")
             response = web.Response(status=401)
             await entry.runtime_data.async_refresh()
             await hass.async_block_till_done()
@@ -150,6 +208,8 @@ async def test_mower(tmp_path, caplog):
             check("paused", "51")
             await hass.config_entries.async_unload(entry.entry_id)
             assert entry.state is config_entries.ConfigEntryState.NOT_LOADED
+            with pytest.raises(ServiceValidationError, match="exactly one"):
+                await discover()
     finally:
         await server.close()
         await hass.async_stop(force=True)

@@ -1,5 +1,6 @@
 """Read one Australian LiDAX via the Singapore MOVAhome service."""
 
+import asyncio
 import hashlib
 import json
 import re
@@ -44,6 +45,9 @@ class Cloud:
         self.password = password
         self.expires = 0
         self.shard = None
+        self.firmware = None
+        self._lock = asyncio.Lock()
+        self._request_id = int(time.time() * 1000) % 10000
 
     async def _post(self, path, **kwargs):
         try:
@@ -136,15 +140,27 @@ class Cloud:
         except (KeyError, AttributeError, TypeError):
             raise CloudError("unexpected device list format") from None
         self.shard = shard if re.fullmatch(r"[0-9]+", shard) else "20000"
+        version = device.get("ver") or device.get("fw_ver")
+        self.firmware = (
+            version
+            if isinstance(version, str)
+            and re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){2}(?:_[0-9]{1,6})?", version)
+            else None
+        )
         return str(device["did"])
 
-    async def read(self, did):
-        refresh = self.shard is None or time.monotonic() >= self.expires
-        if refresh and await self.discover() != did:
-            self.shard = None
-            raise InventoryError
-        request_id = int(time.time() * 1000) % 10000
-        params = [{"did": did, "siid": i, "piid": 1} for i in (2, 3)]
+    async def properties(self, did, keys):
+        async with self._lock:
+            refresh = self.shard is None or time.monotonic() >= self.expires
+            if refresh and await self.discover() != did:
+                self.shard = None
+                raise InventoryError
+            return await self._read_batch(did, keys)
+
+    async def _read_batch(self, did, keys):
+        self._request_id = (self._request_id + 1) % 10000
+        request_id = self._request_id
+        params = [{"did": did, "siid": s, "piid": p} for s, p in keys]
         reply = await self._post(
             f"/dreame-iot-com-{self.shard}/device/sendCommand",
             json={
@@ -165,14 +181,23 @@ class Cloud:
             or not isinstance(data.get("result"), list)
         ):
             raise CloudError
-        values = {
-            r["siid"]: r["value"]
+        return [
+            r
             for r in data["result"]
             if isinstance(r, dict)
             and str(r.get("did", did)) == did
+            and type(r.get("siid")) is int
+            and type(r.get("piid")) is int
+            and (r["siid"], r["piid"]) in keys
+        ]
+
+    async def read(self, did):
+        rows = await self.properties(did, ((2, 1), (3, 1)))
+        values = {
+            r["siid"]: r["value"]
+            for r in rows
+            if type(r.get("code", 0)) is int
             and r.get("code", 0) == 0
-            and r.get("piid") == 1
-            and r.get("siid") in (2, 3)
             and type(r.get("value")) is int
         }
         battery = values.get(3)

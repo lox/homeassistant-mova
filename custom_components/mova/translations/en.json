@@ -1,4 +1,10 @@
 {
+  "services": {
+    "discover": {
+      "name": "Discover mower readings",
+      "description": "Read known properties once and return a summary without starting the mower or camera."
+    }
+  },
   "config": {
     "step": {
       "user": {

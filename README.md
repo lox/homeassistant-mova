@@ -4,7 +4,7 @@ An unofficial Home Assistant integration for MOVA robotic lawn mowers, starting 
 
 The [Home Assistant component](custom_components/mova) reads mower activity and battery every five minutes. It can't start, stop or dock the mower. It supports one LiDAX Ultra 2000 AWD on an Australian MOVAhome account using the Singapore server.
 
-The [standalone checker](tools/status) has read a real mower. The component has run in Home Assistant Core 2026.12.2 with a simulated cloud only.
+Both the [standalone checker](tools/status) and the Home Assistant component have read activity and battery from a real mower.
 
 ## Try the checker
 
@@ -28,6 +28,14 @@ mise run test
 3. Open **Settings → Devices & services → Add integration → MOVA** and enter your MOVAhome email and password. Home Assistant stores them in its config entry. Protect your configuration and backups.
 
 Look for a lawn mower and battery sensor on the same device. Charging and charged both appear as `docked`. A missing reading appears as `unknown`; a failed request makes both entities `unavailable` until the next successful refresh.
+
+## Discover other readings
+
+As an administrator, open **Developer tools → Actions**, select `mova.discover` and run it without arguments. It uses the loaded mower's session to request 45 candidate fields in eight sequential batches. This runs once, separately from normal polling. It doesn't change settings, download map files or start the camera.
+
+The response groups readings by status, settings, current run, maintenance, history counters, schedules, maps and camera status. It includes the firmware version if available. Numbers are raw values, not verified units. Strings and structured data show only type and length. `empty`, `omitted` and `rejected` describe this response, not permanent lack of support. `withheld` means the value was outside the report's safe range. If a batch fails, `stopped_at` identifies where the partial report ended. A rejected session stops the action without retrying.
+
+Candidate labels come from [Dreame Lawn Mower's protocol mappings](https://github.com/EvotecIT/homeassistant-dreamelawnmower/tree/main/custom_components/dreame_lawn_mower/dreame_lawn_mower_client). A returned field doesn't prove the corresponding feature works on your firmware.
 
 ## Read a real mower
 

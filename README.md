@@ -2,7 +2,9 @@
 
 An unofficial Home Assistant integration for MOVA robotic lawn mowers, starting with the LiDAX Ultra 2000 AWD.
 
-**There’s no Home Assistant component to install yet.** The [standalone checker](tools/status) lets you test MOVAhome sign-in, mower discovery and battery reporting without changing your Home Assistant setup. It only reads state and battery. It can't start, stop or dock the mower.
+The [Home Assistant component](custom_components/mova) reads mower activity and battery every five minutes. It can't start, stop or dock the mower. It supports one LiDAX Ultra 2000 AWD on an Australian MOVAhome account using the Singapore server.
+
+The [standalone checker](tools/status) has read a real mower. The component has run in Home Assistant Core 2026.12.2 with a simulated cloud only.
 
 ## Try the checker
 
@@ -18,6 +20,14 @@ mise run test
 ```
 
 `mise install` provides Node.js 24 and npm. If you already have Node.js 22.12+ and npm, you can skip mise and run `npm --prefix tools/status ci --ignore-scripts` followed by `npm --prefix tools/status test`.
+
+## Install in Home Assistant
+
+1. After the setup above, run `mise exec -- node tools/status/prepare.mjs` (or `node tools/status/prepare.mjs`). This generates `client_headers.json` locally from the pinned Homebridge client without signing in. Keep the file private. Node isn't needed on Home Assistant.
+2. Copy the whole `custom_components/mova` folder, including the generated file, into Home Assistant's `config/custom_components/`. Restart Home Assistant.
+3. Open **Settings → Devices & services → Add integration → MOVA** and enter your MOVAhome email and password. Home Assistant stores them in its config entry. Protect your configuration and backups.
+
+Look for a lawn mower and battery sensor on the same device. Charging and charged both appear as `docked`. A missing reading appears as `unknown`; a failed request makes both entities `unavailable` until the next successful refresh.
 
 ## Read a real mower
 

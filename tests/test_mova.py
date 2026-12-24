@@ -36,6 +36,7 @@ def reading(state, battery, code=0):
 async def test_mower(tmp_path, caplog):
     logins = []
     reads = []
+    total = "1"
     response = web.json_response(reading(13, 100))
 
     async def handle(request):
@@ -43,12 +44,16 @@ async def test_mower(tmp_path, caplog):
             logins.append(await request.post())
             if len(logins) == 1:
                 return web.Response(status=401, text="private-vendor-message")
+            if len(logins) == 2:
+                return web.Response(status=429, text="private-vendor-message")
             return web.json_response(
                 {"access_token": "fixture-token", "expires_in": 3600}
             )
         assert request.headers["dreame-auth"] == "bearer fixture-token"
         if request.path == LIST:
-            return web.json_response({"data": {"page": {"records": [MOWER]}}})
+            return web.json_response(
+                {"data": {"page": {"records": [MOWER], "total": total}}}
+            )
         assert request.path == READ
         reads.append(await request.json())
         return response
@@ -80,6 +85,22 @@ async def test_mower(tmp_path, caplog):
             assert "private-vendor-message" not in caplog.text
             print("401: invalid_auth, no entry")
 
+            for total, error, detail in [
+                ("1", "cannot_connect", "Sign-in: HTTP 429."),
+                (
+                    "private-vendor-message",
+                    "cannot_connect",
+                    "Device discovery: invalid device count.",
+                ),
+                ("2", "inventory", ""),
+            ]:
+                result = await flow.async_configure(fid, ACCOUNT)
+                assert result["errors"] == {"base": error}
+                assert result["description_placeholders"] == {"detail": detail}
+                assert not hass.config_entries.async_entries("mova")
+                assert "private-vendor-message" not in caplog.text
+                print(error, detail)
+            total = "1"
             result = await flow.async_configure(fid, ACCOUNT)
             await hass.async_block_till_done()
             entry = result["result"]
@@ -106,7 +127,7 @@ async def test_mower(tmp_path, caplog):
                 await entry.runtime_data.async_refresh()
                 check(activity, percent)
 
-            assert len(logins) == 2
+            assert len(logins) == 5
             assert logins[-1]["country"] == "AU"
             assert len(reads) == 5
             for call in reads:
@@ -118,14 +139,14 @@ async def test_mower(tmp_path, caplog):
             response = web.Response(status=401)
             await entry.runtime_data.async_refresh()
             await hass.async_block_till_done()
-            assert len(logins) == 2
+            assert len(logins) == 5
             (reauth,) = flow.async_progress_by_handler("mova")
             assert reauth["context"]["source"] == "reauth"
             response = web.json_response(reading(3, 51))
             result = await flow.async_configure(reauth["flow_id"], ACCOUNT)
             assert result["reason"] == "reauth_successful"
             await hass.async_block_till_done()
-            assert len(logins) == 3
+            assert len(logins) == 6
             check("paused", "51")
             await hass.config_entries.async_unload(entry.entry_id)
             assert entry.state is config_entries.ConfigEntryState.NOT_LOADED

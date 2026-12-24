@@ -3,13 +3,13 @@
     "step": {
       "user": {
         "title": "Sign in to MOVAhome",
-        "description": "For Australian accounts on the Singapore server. Home Assistant stores your credentials to refresh mower activity and battery.",
+        "description": "For Australian accounts on the Singapore server. Home Assistant stores your credentials to refresh mower activity and battery.\n\n{detail}",
         "data": {"email": "Email", "password": "Password"}
       }
     },
     "error": {
       "missing_headers": "Prepare the client headers and copy them into the MOVA component folder.",
-      "cannot_connect": "Could not read the MOVAhome response. Check connectivity and try later.",
+      "cannot_connect": "MOVAhome setup stopped. See the details above before retrying.",
       "invalid_auth": "MOVAhome rejected the sign-in or session. Check your Australian account in the app before retrying.",
       "inventory": "Expected exactly one LiDAX Ultra 2000 AWD on a single device page."
     },

@@ -14,10 +14,16 @@ from homeassistant.helpers.update_coordinator import (
 )
 
 from .cloud import Cloud, CloudError, Rejected, load_headers
+from .map import render_map
 
 DOMAIN = "mova"
 NAME = "LiDAX Ultra 2000 AWD"
-PLATFORMS = [Platform.LAWN_MOWER, Platform.SENSOR]
+PLATFORMS = [
+    Platform.LAWN_MOWER,
+    Platform.SENSOR,
+    Platform.BINARY_SENSOR,
+    Platform.IMAGE,
+]
 
 
 async def make_client(hass, data):
@@ -41,7 +47,15 @@ async def async_setup_entry(hass, entry):
 
     async def update():
         try:
-            return await client.read(entry.unique_id)
+            data = await client.read(entry.unique_id)
+            try:
+                batch = await client.map_data(entry.unique_id)
+                data.update(await hass.async_add_executor_job(render_map, batch))
+            except Rejected:
+                raise
+            except CloudError:
+                pass  # Report missing map data without dropping the mower.
+            return data
         except Rejected:
             raise ConfigEntryAuthFailed("MOVA rejected the session") from None
         except CloudError:

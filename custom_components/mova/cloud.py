@@ -44,6 +44,7 @@ class Cloud:
         self.password = password
         self.expires = 0
         self.shard = None
+        self._request_id = int(time.time() * 1000) % 10000
 
     async def _post(self, path, **kwargs):
         try:
@@ -138,13 +139,9 @@ class Cloud:
         self.shard = shard if re.fullmatch(r"[0-9]+", shard) else "20000"
         return str(device["did"])
 
-    async def read(self, did):
-        refresh = self.shard is None or time.monotonic() >= self.expires
-        if refresh and await self.discover() != did:
-            self.shard = None
-            raise InventoryError
-        request_id = int(time.time() * 1000) % 10000
-        params = [{"did": did, "siid": i, "piid": 1} for i in (2, 3)]
+    async def _rpc(self, did, method, params):
+        self._request_id = (self._request_id + 1) % 10000
+        request_id = self._request_id
         reply = await self._post(
             f"/dreame-iot-com-{self.shard}/device/sendCommand",
             json={
@@ -153,29 +150,111 @@ class Cloud:
                 "data": {
                     "did": did,
                     "id": request_id,
-                    "method": "get_properties",
+                    "method": method,
                     "params": params,
                 },
             },
         )
         data = reply.get("data")
-        if (
-            reply.get("code") != 0
-            or not isinstance(data, dict)
-            or not isinstance(data.get("result"), list)
-        ):
+        if reply.get("code") != 0 or not isinstance(data, dict):
+            raise CloudError
+        return data.get("result")
+
+    async def read(self, did):
+        refresh = self.shard is None or time.monotonic() >= self.expires
+        if refresh and await self.discover() != did:
+            self.shard = None
+            raise InventoryError
+        params = [{"did": did, "siid": i, "piid": 1} for i in (2, 3, 1)]
+        rows = await self._rpc(did, "get_properties", params)
+        if not isinstance(rows, list):
             raise CloudError
         values = {
-            r["siid"]: r["value"]
-            for r in data["result"]
+            r["siid"]: r.get("value")
+            for r in rows
             if isinstance(r, dict)
             and str(r.get("did", did)) == did
             and r.get("code", 0) == 0
             and r.get("piid") == 1
-            and r.get("siid") in (2, 3)
-            and type(r.get("value")) is int
+            and type(r.get("siid")) is int
         }
         battery = values.get(3)
-        if battery is not None and not 0 <= battery <= 100:
-            battery = None
-        return values.get(2), battery
+        result = {
+            "activity": values.get(2) if type(values.get(2)) is int else None,
+            "battery": battery
+            if type(battery) is int and 0 <= battery <= 100
+            else None,
+        }
+        frame = values.get(1)
+        if (
+            isinstance(frame, list)
+            and len(frame) == 20
+            and frame[0] == frame[-1] == 206
+            and all(type(v) is int and 0 <= v <= 255 for v in frame)
+        ):
+            for key, raw in zip(("wifi", "cellular"), frame[17:19], strict=True):
+                if raw > 128:
+                    result[key] = raw - 256
+
+        totals = await self._get_app_data(did, "MIHIS")
+        for key in ("area", "time", "count"):
+            value = totals.get(key)
+            if (
+                type(value) is int or (key == "area" and type(value) is float)
+            ) and 0 <= value < 10**12:
+                result[key] = value
+        config = await self._get_app_data(did, "CFG")
+        usage = config.get("CMS")
+        if isinstance(usage, list):
+            for key, value in zip(
+                ("blade", "brush", "maintenance"), usage, strict=False
+            ):
+                if type(value) is int and 0 <= value < 10**9:
+                    result[key] = value
+        rain = config.get("WRP")
+        if isinstance(rain, list) and len(rain) >= 2:
+            if type(rain[0]) is int and rain[0] in (0, 1):
+                result["rain"] = bool(rain[0])
+            if type(rain[1]) is int and 0 <= rain[1] <= 24:
+                result["delay"] = rain[1]
+        return result
+
+    async def _get_app_data(self, did, kind):
+        # The app multiplexes reads and controls on action 2.50. Only 'g' reads.
+        try:
+            reply = await self._rpc(
+                did,
+                "action",
+                {"did": did, "siid": 2, "aiid": 50, "in": [{"m": "g", "t": kind}]},
+            )
+        except Rejected:
+            raise
+        except CloudError:
+            return {}
+        if isinstance(reply, list) and len(reply) == 1:
+            reply = reply[0]
+        if (
+            not isinstance(reply, dict)
+            or reply.get("code", 0) != 0
+            or str(reply.get("did", did)) != did
+        ):
+            return {}
+        out = reply.get("out")
+        if not isinstance(out, list) or not out or not isinstance(out[0], dict):
+            return {}
+        item = out[0]
+        if (
+            item.get("r") != 0
+            or item.get("t", kind) != kind
+            or not isinstance(item.get("d"), dict)
+        ):
+            return {}
+        return item["d"]
+
+    async def map_data(self, did):
+        reply = await self._post(
+            "/dreame-user-iot/iotuserdata/getDeviceData", json={"did": did, "model": []}
+        )
+        if reply.get("code") != 0 or not isinstance(reply.get("data"), dict):
+            raise CloudError
+        return reply["data"]

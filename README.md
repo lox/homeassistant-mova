@@ -2,9 +2,9 @@
 
 An unofficial Home Assistant integration for MOVA robotic lawn mowers, starting with the LiDAX Ultra 2000 AWD.
 
-The [Home Assistant component](custom_components/mova) reads mower activity and battery every five minutes. It can't start, stop or dock the mower. It supports one LiDAX Ultra 2000 AWD on an Australian MOVAhome account using the Singapore server.
+The [Home Assistant component](custom_components/mova) shows the lawn map, saved track, mowing totals and maintenance counters. It refreshes every five minutes and can't start, stop or dock the mower. It supports one LiDAX Ultra 2000 AWD on an Australian MOVAhome account using the Singapore server.
 
-The [standalone checker](tools/status) has read a real mower. The component has run in Home Assistant Core 2026.12.2 with a simulated cloud only.
+Use the [standalone checker](tools/status) to verify sign-in and battery status before installing. The component's cloud client and map renderer have read a real mower. We tested the entities and dashboard with Home Assistant Core 2026.12.2.
 
 ## Try the checker
 
@@ -27,7 +27,15 @@ mise run test
 2. Copy the whole `custom_components/mova` folder, including the generated file, into Home Assistant's `config/custom_components/`. Restart Home Assistant.
 3. Open **Settings → Devices & services → Add integration → MOVA** and enter your MOVAhome email and password. Home Assistant stores them in its config entry. Protect your configuration and backups.
 
-Look for a lawn mower and battery sensor on the same device. Charging and charged both appear as `docked`. A missing reading appears as `unknown`; a failed request makes both entities `unavailable` until the next successful refresh.
+When upgrading, keep your generated headers and existing config entry. Charging and charged both appear as `docked`. A failed status request makes the device unavailable. Missing optional readings appear as `unknown` without hiding activity or battery.
+
+## Add the map card
+
+Edit a dashboard, select **Add card → Manual** and paste [mower-card.yaml](mower-card.yaml). Replace every example entity ID with the corresponding ID from the MOVA device if they differ. The card uses built-in Home Assistant cards. Anyone who can view the map image can see the layout of your yard.
+
+Green shows mowing zones, red marks no-go areas and orange lines connect zones. Blue lines show the saved track, which can be incomplete or from a previous run. Blank areas don't prove the mower missed them. The card doesn't track live position. It needs one populated polygon map. Missing or ambiguous maps show **Map unavailable**.
+
+The device also reports mapped area, zone, path and exclusion counts, Wi-Fi and cellular signal, lifetime area mown, mowing time and session count. Blade, brush and maintenance counters show minutes used since reset. Rain protection and delay describe the configured settings, not current rainfall or a countdown.
 
 ## Read a real mower
 

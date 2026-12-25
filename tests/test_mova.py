@@ -1,12 +1,16 @@
 """Exercise Core's config flow and state machine without a live account."""
 
+import json
+from io import BytesIO
 from unittest.mock import patch
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from homeassistant import bootstrap, config_entries, core, loader
+from homeassistant import auth, bootstrap, config_entries, core, loader
+from homeassistant.components.image import async_get_image
 from homeassistant.setup import async_setup_component
+from PIL import Image
 
 LOGIN = "/dreame-auth/oauth/token"
 LIST = "/dreame-user-iot/iotuserbind/device/listV2"
@@ -27,17 +31,45 @@ def reading(state, battery, code=0):
                 {"did": "other", "siid": 3, "piid": 1, "value": 17},
                 {"did": "42", "siid": 3, "piid": 1, "value": battery, "code": code},
                 {"siid": 2, "piid": 1, "value": state},
+                {"siid": 1, "piid": 1, "value": [206] + [0] * 16 + [195, 128, 206]},
             ]
         },
     }
 
 
 @pytest.mark.asyncio
-async def test_mower(tmp_path, caplog):
+async def test_mower(tmp_path, caplog, unused_tcp_port):
     logins = []
     reads = []
     total = "1"
     response = web.json_response(reading(13, 100))
+    lawn = {
+        "totalArea": 100,
+        "mowingAreas": {
+            "value": [
+                [
+                    1,
+                    {
+                        "path": [
+                            {"x": x, "y": y}
+                            for x, y in [(0, 0), (10000, 0), (10000, 10000), (0, 10000)]
+                        ]
+                    },
+                ]
+            ]
+        },
+        "forbiddenAreas": {"value": []},
+        "paths": {"value": []},
+    }
+    batch = {
+        "MAP.0": json.dumps([json.dumps(lawn)]),
+        "M_PATH.0": "[[100,200],[400,200],[32767,-32768],[600,200],[900,200]]",
+    }
+    extras = {
+        "MIHIS": {"area": 301.5, "time": 72, "count": 2},
+        "CFG": {"CMS": [34, 56, 78], "WRP": [1, 8, 1]},
+    }
+    getters = []
 
     async def handle(request):
         if request.path == LOGIN:
@@ -54,8 +86,18 @@ async def test_mower(tmp_path, caplog):
             return web.json_response(
                 {"data": {"page": {"records": [MOWER], "total": total}}}
             )
+        if request.path == "/dreame-user-iot/iotuserdata/getDeviceData":
+            assert (await request.json())["did"] == "42"
+            return web.json_response({"code": 0, "data": batch})
         assert request.path == READ
-        reads.append(await request.json())
+        call = await request.json()
+        if call["data"]["method"] == "action":
+            params = call["data"]["params"]
+            kind = params["in"][0]["t"]
+            getters.append(params)
+            item = {"r": 0, "t": kind, "d": extras.get(kind)}
+            return web.json_response({"code": 0, "data": {"result": {"out": [item]}}})
+        reads.append(call)
         return response
 
     app = web.Application()
@@ -69,8 +111,14 @@ async def test_mower(tmp_path, caplog):
         hass.config_entries = config_entries.ConfigEntries(hass, {})
         await loader.async_get_custom_components(hass)
         assert await bootstrap.async_load_base_functionality(hass)
+        hass.auth = await auth.auth_manager_from_config(hass, [], [])
         for domain in ("network", "homeassistant", "persistent_notification"):
             assert await async_setup_component(hass, domain, {})
+        assert await async_setup_component(
+            hass,
+            "http",
+            {"http": {"server_host": "127.0.0.1", "server_port": unused_tcp_port}},
+        )
         await hass.async_start()
         with (
             patch("custom_components.mova.cloud.BASE", str(server.make_url("/"))[:-1]),
@@ -106,7 +154,36 @@ async def test_mower(tmp_path, caplog):
             entry = result["result"]
             assert entry.state is config_entries.ConfigEntryState.LOADED
             (mower,) = hass.states.async_all("lawn_mower")
-            (battery,) = hass.states.async_all("sensor")
+            sensors = {s.entity_id: s.state for s in hass.states.async_all("sensor")}
+            prefix = "sensor.lidax_ultra_2000_awd_"
+            battery = hass.states.get(prefix + "battery")
+            assert sensors[prefix + "wi_fi_signal"] == "-61"
+            assert sensors[prefix + "cellular_signal"] == "unknown"
+            assert sensors[prefix + "blade_usage"] == "34"
+            assert sensors[prefix + "brush_usage"] == "56"
+            assert sensors[prefix + "time_since_maintenance"] == "78"
+            assert sensors[prefix + "rain_delay"] == "8"
+            assert sensors[prefix + "mowing_sessions"] == "2"
+            assert sensors[prefix + "mowing_time"] == "72"
+            assert sensors[prefix + "area_mown"] == "301.5"
+            assert (
+                hass.states.get(
+                    "binary_sensor.lidax_ultra_2000_awd_rain_protection"
+                ).state
+                == "on"
+            )
+            (image,) = hass.states.async_all("image")
+            png = await async_get_image(hass, image.entity_id)
+            assert png.content_type == "image/png"
+            pic = Image.open(BytesIO(png.content))
+            assert (
+                pic.getpixel((300, 845))
+                != pic.getpixel((600, 845))
+                == pic.getpixel((600, 700))
+            )
+            assert sensors[prefix + "mowing_zones"] == "1"
+            assert sensors[prefix + "no_go_areas"] == "0"
+            assert float(sensors[prefix + "mapped_area"]) == 100
             assert mower.attributes["supported_features"] == 0
             assert battery.attributes["unit_of_measurement"] == "%"
 
@@ -118,6 +195,8 @@ async def test_mower(tmp_path, caplog):
                 print(*actual)
 
             check("docked", "100")
+            batch.pop("M_PATH.0")
+            extras["CFG"] = {"WRP": [0, 0]}
             for response, activity, percent in [
                 (web.json_response(reading(1, 73)), "mowing", "73"),
                 (web.json_response(reading(5, 73, -1)), "returning", "unknown"),
@@ -126,6 +205,21 @@ async def test_mower(tmp_path, caplog):
             ]:
                 await entry.runtime_data.async_refresh()
                 check(activity, percent)
+                if activity == "mowing":
+                    assert hass.states.get(image.entity_id).state != image.state
+                    assert (
+                        await async_get_image(hass, image.entity_id)
+                    ).content != png.content
+                    assert (
+                        hass.states.get(
+                            "binary_sensor.lidax_ultra_2000_awd_rain_protection"
+                        ).state
+                        == "off"
+                    )
+                    assert hass.states.get(prefix + "blade_usage").state == "unknown"
+                    batch["MAP.0"] = "bad map"
+                else:
+                    assert hass.states.get(image.entity_id).state == "unavailable"
 
             assert len(logins) == 5
             assert logins[-1]["country"] == "AU"
@@ -134,8 +228,16 @@ async def test_mower(tmp_path, caplog):
                 body = call["data"]
                 assert body["method"] == "get_properties"
                 assert body["params"] == [
-                    {"did": "42", "siid": i, "piid": 1} for i in (2, 3)
+                    {"did": "42", "siid": i, "piid": 1} for i in (2, 3, 1)
                 ]
+            assert (
+                getters
+                == [
+                    {"did": "42", "siid": 2, "aiid": 50, "in": [{"m": "g", "t": kind}]}
+                    for kind in ("MIHIS", "CFG")
+                ]
+                * 4
+            )
             response = web.Response(status=401)
             await entry.runtime_data.async_refresh()
             await hass.async_block_till_done()

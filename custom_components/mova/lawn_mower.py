@@ -24,4 +24,4 @@ class Mower(MovaEntity, LawnMowerEntity):
 
     @property
     def activity(self):
-        return ACTIVITIES.get(self.coordinator.data[0])
+        return ACTIVITIES.get(self.coordinator.data["activity"])

@@ -22,10 +22,18 @@ from homeassistant.helpers.update_coordinator import (
 
 from .cloud import Cloud, CloudError, Rejected, load_headers
 from .discovery import report
+from .map import render_map
 
 DOMAIN = "mova"
 NAME = "LiDAX Ultra 2000 AWD"
-PLATFORMS = [Platform.LAWN_MOWER, Platform.SENSOR]
+PLATFORMS = [
+    Platform.LAWN_MOWER,
+    Platform.SENSOR,
+    Platform.BINARY_SENSOR,
+    Platform.IMAGE,
+    Platform.BUTTON,
+    Platform.CAMERA,
+]
 
 
 async def async_setup(hass, config):
@@ -62,34 +70,41 @@ async def make_client(hass, data):
     )
 
 
-class MovaCoordinator(DataUpdateCoordinator):
-    def __init__(self, hass, entry, client):
-        super().__init__(
-            hass,
-            logging.getLogger(__name__),
-            name=DOMAIN,
-            config_entry=entry,
-            update_interval=timedelta(minutes=5),
-            always_update=False,
-        )
-        self.client = client
-
-    async def _async_update_data(self):
-        try:
-            return await self.client.read(self.config_entry.unique_id)
-        except Rejected:
-            raise ConfigEntryAuthFailed("MOVA rejected the session") from None
-        except CloudError:
-            raise UpdateFailed("Could not read MOVA status") from None
-
-
 async def async_setup_entry(hass, entry):
     # Reuse the session from interactive discovery rather than logging in twice.
     client = hass.data.setdefault(DOMAIN, {}).pop(entry.unique_id, None)
     if client is None:
         client = await make_client(hass, entry.data)
-    coordinator = MovaCoordinator(hass, entry, client)
+
+    async def update():
+        try:
+            data = await client.read(entry.unique_id)
+            try:
+                batch = await client.map_data(entry.unique_id)
+                data.update(await hass.async_add_executor_job(render_map, batch))
+            except Rejected:
+                raise
+            except CloudError:
+                pass  # Report missing map data without dropping the mower.
+            return data
+        except Rejected:
+            raise ConfigEntryAuthFailed("MOVA rejected the session") from None
+        except CloudError:
+            raise UpdateFailed("Could not read MOVA status") from None
+
+    coordinator = DataUpdateCoordinator(
+        hass,
+        logging.getLogger(__name__),
+        name=DOMAIN,
+        config_entry=entry,
+        update_method=update,
+        update_interval=timedelta(minutes=5),
+        always_update=False,
+    )
     await coordinator.async_config_entry_first_refresh()
+    # Entities send commands through the same client the coordinator reads with.
+    coordinator.client = client
+    coordinator.did = entry.unique_id
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 

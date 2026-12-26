@@ -1,13 +1,18 @@
-"""Exercise Core's config flow and state machine without a live account."""
+"""Exercise Core's config flow, state machine and commands without a live account."""
 
+import json
+from io import BytesIO
 from unittest.mock import patch
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from homeassistant import bootstrap, config_entries, core, loader
+from homeassistant import auth, bootstrap, config_entries, core, loader
+from homeassistant.components.image import async_get_image
+from homeassistant.components.lawn_mower import LawnMowerEntityFeature
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.setup import async_setup_component
+from PIL import Image
 
 LOGIN = "/dreame-auth/oauth/token"
 LIST = "/dreame-user-iot/iotuserbind/device/listV2"
@@ -17,6 +22,7 @@ MOWER = {
     "did": "42",
     "ver": "4.3.6_0439",
     "bindDomain": "10000.example.invalid",
+    "masterUid": "u7",
 }
 ACCOUNT = {"email": "test+au@example.invalid", "password": "fixture-only"}
 
@@ -29,17 +35,49 @@ def reading(state, battery, code=0):
                 {"did": "other", "siid": 3, "piid": 1, "value": 17},
                 {"did": "42", "siid": 3, "piid": 1, "value": battery, "code": code},
                 {"siid": 2, "piid": 1, "value": state},
+                {"siid": 1, "piid": 1, "value": [206] + [0] * 16 + [195, 128, 206]},
             ]
         },
     }
 
 
 @pytest.mark.asyncio
-async def test_mower(tmp_path, caplog):
+async def test_mower(tmp_path, caplog, unused_tcp_port):
     logins = []
     reads = []
     total = "1"
-    response = web.json_response(reading(13, 100))
+    # Each request needs a fresh web.Response; aiohttp responses are one-use.
+    serve = [lambda: web.json_response(reading(13, 100))]
+    lawn = {
+        "totalArea": 100,
+        "mowingAreas": {
+            "value": [
+                [
+                    1,
+                    {
+                        "path": [
+                            {"x": x, "y": y}
+                            for x, y in [(0, 0), (10000, 0), (10000, 10000), (0, 10000)]
+                        ]
+                    },
+                ]
+            ]
+        },
+        "forbiddenAreas": {"value": []},
+        "paths": {"value": []},
+    }
+    batch = {
+        "MAP.0": json.dumps([json.dumps(lawn)]),
+        "M_PATH.0": "[[100,200],[400,200],[32767,-32768],[600,200],[900,200]]",
+    }
+    extras = {
+        "MIHIS": {"area": 301.5, "time": 72, "count": 2},
+        "CFG": {"CMS": [34, 56, 78], "WRP": [1, 8, 1]},
+    }
+    getters = []
+    commands = []
+    reject = []
+    no_p2p = []
 
     async def handle(request):
         if request.path == LOGIN:
@@ -56,12 +94,38 @@ async def test_mower(tmp_path, caplog):
             return web.json_response(
                 {"data": {"page": {"records": [MOWER], "total": total}}}
             )
+        if request.path == "/dreame-user-iot/iotuserdata/getDeviceData":
+            assert (await request.json())["did"] == "42"
+            return web.json_response({"code": 0, "data": batch})
+        if request.path.startswith("/dreame-third-video/tx/"):
+            payloads = {
+                "accesstoken": {"token": "tx-token", "expireAt": 99, "userId": "u1"},
+                "getIdentity": {
+                    "deviceId": "ch1",
+                    "deviceName": "dn1",
+                    "productId": "p1",
+                    "secretId": "sid",
+                    "secretKey": "skey",
+                },
+                "getP2PInfo": {"p2pInfo": "p2p-text"},
+            }
+            kind = request.path.rsplit("/", 1)[-1]
+            call = await request.json()
+            assert call["os"] == 1
+            if kind in ("getIdentity", "getP2PInfo"):
+                assert call["did"] == "42"
+                assert call["accesstoken"] == call["accessToken"] == "tx-token"
+            if kind == "getIdentity":
+                assert call["uid"] == "u7" and call["model"] == "mova.mower.g2584a"
+            payload = {} if kind == "getP2PInfo" and no_p2p else payloads[kind]
+            return web.json_response(
+                {"code": 0, "success": True, "data": {"data": payload}}
+            )
         assert request.path == READ
-        reads.append(await request.json())
-        if (
-            len(reads[-1]["data"]["params"]) > 2
-            or reads[-1]["data"]["params"][0]["siid"] == 10001
-        ):
+        call = await request.json()
+        data = call["data"]
+        if data["method"] == "get_properties" and len(data["params"]) != 3:
+            reads.append(call)
             if discovery_error:
                 return web.Response(status=discovery_error, text="private-message")
             return web.json_response(
@@ -80,7 +144,34 @@ async def test_mower(tmp_path, caplog):
                     },
                 }
             )
-        return response
+        if data["method"] == "action":
+            params = data["params"]
+            if params.get("siid") == 2:
+                first = params["in"][0]
+                if first.get("m") == "g":
+                    getters.append(params)
+                    item = {"r": 0, "t": first["t"], "d": extras.get(first["t"])}
+                    return web.json_response(
+                        {"code": 0, "data": {"result": {"out": [item]}}}
+                    )
+                # App task controls reply like reads, without the payload.
+                commands.append(params)
+                return web.json_response(
+                    {"code": 0, "data": {"result": {"out": [{"r": 0}]}}}
+                )
+            # Ordinary service-5 actions answer with the mower's envelope.
+            commands.append(params)
+            code = reject.pop(0) if reject else 0
+            out = (
+                []
+                if code is None
+                else [{"code": code, "value": {"m": "r", "q": 1, "r": code}}]
+            )
+            return web.json_response(
+                {"code": 0, "data": {"result": {"code": 0, "out": out}}}
+            )
+        reads.append(call)
+        return serve[0]()
 
     app = web.Application()
     app.router.add_post("/{path:.*}", handle)
@@ -89,16 +180,25 @@ async def test_mower(tmp_path, caplog):
     hass = core.HomeAssistant(str(tmp_path))
     loader.async_setup(hass)
     hass.config.skip_pip = True
+    hass.config.allowlist_external_dirs = {str(tmp_path)}
     try:
         hass.config_entries = config_entries.ConfigEntries(hass, {})
         await loader.async_get_custom_components(hass)
         assert await bootstrap.async_load_base_functionality(hass)
+        hass.auth = await auth.auth_manager_from_config(hass, [], [])
         for domain in ("network", "homeassistant", "persistent_notification"):
             assert await async_setup_component(hass, domain, {})
+        assert await async_setup_component(
+            hass,
+            "http",
+            {"http": {"server_host": "127.0.0.1", "server_port": unused_tcp_port}},
+        )
         await hass.async_start()
         with (
             patch("custom_components.mova.cloud.BASE", str(server.make_url("/"))[:-1]),
             patch("custom_components.mova.load_headers", side_effect=dict),
+            # Keep background camera captures out of the earlier sections.
+            patch("custom_components.mova.camera.REFRESH_SECONDS", 10**9),
         ):
             flow = hass.config_entries.flow
             result = await flow.async_init("mova", context={"source": "user"})
@@ -130,8 +230,43 @@ async def test_mower(tmp_path, caplog):
             entry = result["result"]
             assert entry.state is config_entries.ConfigEntryState.LOADED
             (mower,) = hass.states.async_all("lawn_mower")
-            (battery,) = hass.states.async_all("sensor")
-            assert mower.attributes["supported_features"] == 0
+            sensors = {s.entity_id: s.state for s in hass.states.async_all("sensor")}
+            prefix = "sensor.lidax_ultra_2000_awd_"
+            battery = hass.states.get(prefix + "battery")
+            assert sensors[prefix + "wi_fi_signal"] == "-61"
+            assert sensors[prefix + "cellular_signal"] == "unknown"
+            assert sensors[prefix + "blade_usage"] == "34"
+            assert sensors[prefix + "brush_usage"] == "56"
+            assert sensors[prefix + "time_since_maintenance"] == "78"
+            assert sensors[prefix + "rain_delay"] == "8"
+            assert sensors[prefix + "mowing_sessions"] == "2"
+            assert sensors[prefix + "mowing_time"] == "72"
+            assert sensors[prefix + "area_mown"] == "301.5"
+            assert (
+                hass.states.get(
+                    "binary_sensor.lidax_ultra_2000_awd_rain_protection"
+                ).state
+                == "on"
+            )
+            (image,) = hass.states.async_all("image")
+            png = await async_get_image(hass, image.entity_id)
+            assert png.content_type == "image/png"
+            pic = Image.open(BytesIO(png.content))
+            assert (
+                pic.getpixel((300, 845))
+                != pic.getpixel((600, 845))
+                == pic.getpixel((600, 700))
+            )
+            assert sensors[prefix + "mowing_zones"] == "1"
+            assert sensors[prefix + "no_go_areas"] == "0"
+            assert float(sensors[prefix + "mapped_area"]) == 100
+            assert mower.attributes["supported_features"] == (
+                LawnMowerEntityFeature.START_MOWING
+                | LawnMowerEntityFeature.PAUSE
+                | LawnMowerEntityFeature.DOCK
+            )
+            (button,) = hass.states.async_all("button")
+            assert button.entity_id == "button.lidax_ultra_2000_awd_mow_zone_1"
             assert battery.attributes["unit_of_measurement"] == "%"
 
             def check(activity, percent):
@@ -142,14 +277,32 @@ async def test_mower(tmp_path, caplog):
                 print(*actual)
 
             check("docked", "100")
-            for response, activity, percent in [
-                (web.json_response(reading(1, 73)), "mowing", "73"),
-                (web.json_response(reading(5, 73, -1)), "returning", "unknown"),
-                (web.Response(status=503), "unavailable", "unavailable"),
-                (web.json_response(reading(6, 0)), "docked", "0"),
+            batch.pop("M_PATH.0")
+            extras["CFG"] = {"WRP": [0, 0]}
+            for fresh, activity, percent in [
+                (lambda: web.json_response(reading(1, 73)), "mowing", "73"),
+                (lambda: web.json_response(reading(5, 73, -1)), "returning", "unknown"),
+                (lambda: web.Response(status=503), "unavailable", "unavailable"),
+                (lambda: web.json_response(reading(6, 0)), "docked", "0"),
             ]:
+                serve[0] = fresh
                 await entry.runtime_data.async_refresh()
                 check(activity, percent)
+                if activity == "mowing":
+                    assert hass.states.get(image.entity_id).state != image.state
+                    assert (
+                        await async_get_image(hass, image.entity_id)
+                    ).content != png.content
+                    assert (
+                        hass.states.get(
+                            "binary_sensor.lidax_ultra_2000_awd_rain_protection"
+                        ).state
+                        == "off"
+                    )
+                    assert hass.states.get(prefix + "blade_usage").state == "unknown"
+                    batch["MAP.0"] = "bad map"
+                else:
+                    assert hass.states.get(image.entity_id).state == "unavailable"
 
             assert len(logins) == 5
             assert logins[-1]["country"] == "AU"
@@ -158,7 +311,7 @@ async def test_mower(tmp_path, caplog):
                 body = call["data"]
                 assert body["method"] == "get_properties"
                 assert body["params"] == [
-                    {"did": "42", "siid": i, "piid": 1} for i in (2, 3)
+                    {"did": "42", "siid": i, "piid": 1} for i in (2, 3, 1)
                 ]
 
             async def discover():
@@ -194,13 +347,260 @@ async def test_mower(tmp_path, caplog):
                 await discover()
             assert len(reads) == 15 and len(logins) == 5
             check("docked", "0")
-            response = web.Response(status=401)
+            discovery_error = None
+            assert (
+                getters
+                == [
+                    {"did": "42", "siid": 2, "aiid": 50, "in": [{"m": "g", "t": kind}]}
+                    for kind in ("MIHIS", "CFG")
+                ]
+                * 4
+            )
+
+            # Commands: start from docked, resume a paused task, pause, dock.
+            async def call(domain, service, entity_id):
+                await hass.services.async_call(
+                    domain, service, {"entity_id": entity_id}, blocking=True
+                )
+                await hass.async_block_till_done()
+
+            await call("lawn_mower", "start_mowing", mower.entity_id)
+            serve[0] = lambda: web.json_response(reading(3, 51))
+            await entry.runtime_data.async_refresh()
+            await call("lawn_mower", "start_mowing", mower.entity_id)
+            serve[0] = lambda: web.json_response(reading(1, 73))
+            await entry.runtime_data.async_refresh()
+            await call("lawn_mower", "pause", mower.entity_id)
+            await call("lawn_mower", "dock", mower.entity_id)
+            await call("button", "press", button.entity_id)
+            assert commands == [
+                {"did": "42", "siid": 5, "aiid": 1, "in": []},
+                {
+                    "did": "42",
+                    "siid": 2,
+                    "aiid": 50,
+                    "in": [{"m": "a", "p": 0, "o": 5}],
+                },
+                {"did": "42", "siid": 5, "aiid": 4, "in": []},
+                {"did": "42", "siid": 5, "aiid": 2, "in": []},
+                {"did": "42", "siid": 5, "aiid": 3, "in": []},
+                {
+                    "did": "42",
+                    "siid": 2,
+                    "aiid": 50,
+                    "in": [{"m": "a", "p": 0, "o": 102, "d": {"region": [1]}}],
+                },
+            ]
+            # Start skips when a fresh read says the mower is already mowing,
+            # even when the coordinator's data still says docked.
+            serve[0] = lambda: web.json_response(reading(6, 0))
+            await entry.runtime_data.async_refresh()
+            serve[0] = lambda: web.json_response(reading(1, 73))
+            await call("lawn_mower", "start_mowing", mower.entity_id)
+            # It also refuses to start while the mower drives between the
+            # dock and a task (19), so a start cannot replace that task.
+            serve[0] = lambda: web.json_response(reading(19, 100))
+            with pytest.raises(HomeAssistantError):
+                await call("lawn_mower", "start_mowing", mower.entity_id)
+            assert len(commands) == 6
+            # A command the mower rejects fails the service call, not silently.
+            reject.append(1)
+            with pytest.raises(HomeAssistantError):
+                await call("lawn_mower", "pause", mower.entity_id)
+            assert commands[-1] == {"did": "42", "siid": 5, "aiid": 4, "in": []}
+            # An empty acknowledgement is not an acknowledgement either.
+            reject.append(None)
+            with pytest.raises(HomeAssistantError):
+                await call("lawn_mower", "pause", mower.entity_id)
+            # Zone buttons join when a map that failed at setup reads again,
+            # and an odd index loses only its button, not the whole map.
+            record = lawn["mowingAreas"]["value"][0][1]
+            grown = {
+                **lawn,
+                "mowingAreas": {"value": [[0, record], [2, record], [3, record]]},
+            }
+            batch["MAP.0"] = json.dumps([json.dumps(grown)])
+            await entry.runtime_data.async_refresh()
+            await hass.async_block_till_done()
+            assert {b.entity_id for b in hass.states.async_all("button")} == {
+                "button.lidax_ultra_2000_awd_mow_zone_1",
+                "button.lidax_ultra_2000_awd_mow_zone_2",
+                "button.lidax_ultra_2000_awd_mow_zone_3",
+            }
+
+            # The camera entity captures on demand: a view starts a
+            # background capture and is served from the cache, because Home
+            # Assistant delivers camera images on a short timeout.
+            from custom_components.mova.video import VideoError
+
+            (camera_state,) = hass.states.async_all("camera")
+            assert camera_state.entity_id == "camera.lidax_ultra_2000_awd_camera"
+            events = []
+
+            class FakeStream:
+                def __init__(self, command, env, credentials, library):
+                    events.append(("worker", credentials["p2p_info"], str(library)))
+
+                def start(self):
+                    events.append("start")
+
+                def still(self, timeout=25):
+                    events.append("still")
+                    return b"jpeg-bytes"
+
+                def stop(self):
+                    events.append("stop")
+
+            async def fake_ensure(session):
+                events.append("ensure")
+
+            async def snap(name):
+                await hass.services.async_call(
+                    "camera",
+                    "snapshot",
+                    {
+                        "entity_id": camera_state.entity_id,
+                        "filename": str(tmp_path / name),
+                    },
+                    blocking=True,
+                )
+
+            on = {"m": "a", "p": 0, "o": 400, "d": {"on": True}}
+            off = {"m": "a", "p": 0, "o": 400, "d": {"on": False}}
+
+            serve[0] = lambda: web.json_response(reading(2, 90))
+            await entry.runtime_data.async_refresh()
+            with (
+                patch("custom_components.mova.camera.Stream", FakeStream),
+                patch("custom_components.mova.xp2p_assets.ensure", fake_ensure),
+                patch("custom_components.mova.camera.REFRESH_SECONDS", 120),
+            ):
+                # The first view has no frame yet and starts the capture.
+                await snap("empty.jpg")
+                await hass.async_block_till_done(wait_background_tasks=True)
+                assert events[:2] == [
+                    "ensure",
+                    ("worker", "p2p-text", events[1][2]),
+                ]
+                assert events[1][2].endswith("libiot_video_demo.so")
+                assert events[2:] == ["start", "still", "stop"]
+                assert commands[-2:] == [
+                    {"did": "42", "siid": 2, "aiid": 50, "in": [on]},
+                    {"did": "42", "siid": 2, "aiid": 50, "in": [off]},
+                ]
+                captured = hass.states.get(camera_state.entity_id).attributes[
+                    "last_capture"
+                ]
+                assert captured.startswith("20") and "T" in captured
+
+                # Later views serve the cached frame; the throttle keeps
+                # further captures away while the cache is fresh.
+                await snap("cam.jpg")
+                assert (tmp_path / "cam.jpg").read_bytes() == b"jpeg-bytes"
+                await snap("cam2.jpg")
+                assert len(events) == 5
+
+                # A failed capture keeps the last frame and switches off.
+                class FailingStream(FakeStream):
+                    def still(self, timeout=25):
+                        raise VideoError("no frame")
+
+                with (
+                    patch("custom_components.mova.camera.Stream", FailingStream),
+                    patch("custom_components.mova.xp2p_assets.ensure", fake_ensure),
+                    patch("custom_components.mova.camera.REFRESH_SECONDS", 0),
+                ):
+                    await snap("failed.jpg")
+                    assert (tmp_path / "failed.jpg").read_bytes() == b"jpeg-bytes"
+                    await hass.async_block_till_done(wait_background_tasks=True)
+                assert commands[-2:] == [
+                    {"did": "42", "siid": 2, "aiid": 50, "in": [on]},
+                    {"did": "42", "siid": 2, "aiid": 50, "in": [off]},
+                ]
+                assert events[-3:] == [
+                    ("worker", "p2p-text", events[-3][2]),
+                    "start",
+                    "stop",
+                ]
+                assert (
+                    hass.states.get(camera_state.entity_id).attributes["last_error"]
+                    == "The mower camera did not deliver a frame"
+                )
+
+                # An empty frame is not cached, and a failing stop still
+                # leaves the camera switched off.
+                class EmptyStopStream(FakeStream):
+                    def still(self, timeout=25):
+                        raise VideoError("The frame extraction produced no image.")
+
+                    def stop(self):
+                        raise OSError("stop failed")
+
+                with (
+                    patch("custom_components.mova.camera.Stream", EmptyStopStream),
+                    patch("custom_components.mova.xp2p_assets.ensure", fake_ensure),
+                    patch("custom_components.mova.camera.REFRESH_SECONDS", 0),
+                ):
+                    await snap("emptyframe.jpg")
+                    assert (tmp_path / "emptyframe.jpg").read_bytes() == b"jpeg-bytes"
+                    await hass.async_block_till_done(wait_background_tasks=True)
+                assert commands[-2:] == [
+                    {"did": "42", "siid": 2, "aiid": 50, "in": [on]},
+                    {"did": "42", "siid": 2, "aiid": 50, "in": [off]},
+                ]
+
+                # The throttle counts from the end of a capture, so a slow
+                # capture is followed by a rest, not the next one at once.
+                import time as time_module
+
+                class SlowStream(FakeStream):
+                    def still(self, timeout=25):
+                        time_module.sleep(0.12)
+                        return b"jpeg-bytes"
+
+                with (
+                    patch("custom_components.mova.camera.Stream", SlowStream),
+                    patch("custom_components.mova.xp2p_assets.ensure", fake_ensure),
+                    patch("custom_components.mova.camera.REFRESH_SECONDS", 0.06),
+                ):
+                    await snap("slow1.jpg")
+                    await hass.async_block_till_done(wait_background_tasks=True)
+                    count = len(events)
+                    await snap("slow2.jpg")
+                    await hass.async_block_till_done(wait_background_tasks=True)
+                    assert len(events) == count
+
+            # While docked views serve the last frame without capturing.
+            serve[0] = lambda: web.json_response(reading(6, 90))
+            await entry.runtime_data.async_refresh()
+            await snap("docked.jpg")
+            assert (tmp_path / "docked.jpg").read_bytes() == b"jpeg-bytes"
+            assert commands[-1] == {"did": "42", "siid": 2, "aiid": 50, "in": [off]}
+
+            # A withheld p2p info captures nothing and never switches on.
+            no_p2p.append(True)
+            with (
+                patch("custom_components.mova.camera.Stream", FakeStream),
+                patch("custom_components.mova.xp2p_assets.ensure", fake_ensure),
+                patch("custom_components.mova.camera.REFRESH_SECONDS", 0),
+            ):
+                serve[0] = lambda: web.json_response(reading(2, 88))
+                await entry.runtime_data.async_refresh()
+                await snap("nop2p.jpg")
+                assert (tmp_path / "nop2p.jpg").read_bytes() == b"jpeg-bytes"
+                await hass.async_block_till_done(wait_background_tasks=True)
+            assert commands[-1] == {"did": "42", "siid": 2, "aiid": 50, "in": [off]}
+            assert hass.states.get(camera_state.entity_id).attributes["last_error"] == (
+                "The mower is not publishing its camera"
+            )
+
+            serve[0] = lambda: web.Response(status=401)
             await entry.runtime_data.async_refresh()
             await hass.async_block_till_done()
             assert len(logins) == 5
             (reauth,) = flow.async_progress_by_handler("mova")
             assert reauth["context"]["source"] == "reauth"
-            response = web.json_response(reading(3, 51))
+            serve[0] = lambda: web.json_response(reading(3, 51))
             result = await flow.async_configure(reauth["flow_id"], ACCOUNT)
             assert result["reason"] == "reauth_successful"
             await hass.async_block_till_done()

@@ -2,9 +2,9 @@
 
 An unofficial Home Assistant integration for MOVA robotic lawn mowers, starting with the LiDAX Ultra 2000 AWD.
 
-The [Home Assistant component](custom_components/mova) reads mower activity and battery every five minutes. It can't start, stop or dock the mower. It supports one LiDAX Ultra 2000 AWD on an Australian MOVAhome account using the Singapore server.
+The [Home Assistant component](custom_components/mova) shows the lawn map, saved track, mowing totals and maintenance counters, controls the mower: start, pause, dock, resume a paused task and mow one saved zone, and snapshots the TrueGuard front camera. It refreshes every five minutes. It supports one LiDAX Ultra 2000 AWD on an Australian MOVAhome account using the Singapore server.
 
-Both the [standalone checker](tools/status) and the Home Assistant component have read activity and battery from a real mower.
+Use the [standalone checker](tools/status) to verify sign-in and battery status before installing. The component's cloud client and map renderer have read a real mower. We tested the entities and dashboard with Home Assistant Core 2026.12.2.
 
 ## Try the checker
 
@@ -27,7 +27,27 @@ mise run test
 2. Copy the whole `custom_components/mova` folder, including the generated file, into Home Assistant's `config/custom_components/`. Restart Home Assistant.
 3. Open **Settings → Devices & services → Add integration → MOVA** and enter your MOVAhome email and password. Home Assistant stores them in its config entry. Protect your configuration and backups.
 
-Look for a lawn mower and battery sensor on the same device. Charging and charged both appear as `docked`. A missing reading appears as `unknown`; a failed request makes both entities `unavailable` until the next successful refresh.
+When upgrading, keep your generated headers and existing config entry. Charging and charged both appear as `docked`. A failed status request makes the device unavailable. Missing optional readings appear as `unknown` without hiding activity or battery.
+
+## Add the map card
+
+Edit a dashboard, select **Add card → Manual** and paste [mower-card.yaml](mower-card.yaml). Replace every example entity ID with the corresponding ID from the MOVA device if they differ. The Controls section lists one button per zone of this four-zone lawn; edit the list to match your own zones. The card uses built-in Home Assistant cards. Anyone who can view the map image can see the layout of your yard.
+
+Green shows mowing zones, red marks no-go areas and orange lines connect zones. Blue lines show the saved track, which can be incomplete or from a previous run. Blank areas don't prove the mower missed them. The card doesn't track live position. It needs one populated polygon map. Missing or ambiguous maps show **Map unavailable**.
+
+## Control the mower
+
+The mower entity supports the standard lawn mower services `start_mowing`, `pause` and `dock`, which also appear as buttons in the entity's dialog and on the card. Starting a paused mower resumes its task where it stopped. Docking first stops any running task, waits for the mower to settle, then sends it home. Commands await the mower's own acknowledgement and fail the service call when the mower does not confirm.
+
+Each saved map zone also gets a **Mow zone N** button, which starts mowing that zone only. The buttons come from the zone ids in the saved map: they appear once the map first reads, and new zones gain buttons as the map grows. Zone ids are the map's zone numbering, matching the app.
+
+## Snapshot the camera
+
+The **Camera** entity serves frames from the TrueGuard front camera. Home Assistant delivers camera images on a timeout far shorter than one capture takes, so a view starts a capture in the background and is served from the cache: the first view of a mowing session shows no frame yet, and the next view a minute or two later shows the captured one. Each capture provisions the vendor's TX video credentials, switches the camera on (app task 400), starts the pinned XP2P host worker, pulls one JPEG from the local FLV with ffmpeg, and switches the camera off. Captures are throttled to one every two minutes per view demand, the `last_error` attribute names the latest failure, and a docked mower keeps serving its last captured frame, since the mower blocks its stream in the dock.
+
+The MIT worker and its Apache-2.0 AOSP runtime are vendored with the integration. The Tencent XP2P SDK and, on x86_64 hosts, qemu-user-static are downloaded once from their publishers with fixed SHA-256 checks. Supported hosts are aarch64, like Home Assistant Green, and x86_64.
+
+The device also reports mapped area, zone, path and exclusion counts, Wi-Fi and cellular signal, lifetime area mown, mowing time and session count. Blade, brush and maintenance counters show minutes used since reset. Rain protection and delay describe the configured settings, not current rainfall or a countdown.
 
 ## Discover other readings
 

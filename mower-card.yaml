@@ -1,0 +1,45 @@
+type: vertical-stack
+cards:
+  - type: conditional
+    conditions:
+      - condition: state
+        entity: image.lidax_ultra_2000_awd_mowing_map
+        state_not: unavailable
+    card:
+      type: picture-entity
+      entity: image.lidax_ultra_2000_awd_mowing_map
+      show_state: false
+      show_name: false
+      fit_mode: contain
+  - type: conditional
+    conditions:
+      - condition: state
+        entity: image.lidax_ultra_2000_awd_mowing_map
+        state: unavailable
+    card:
+      type: markdown
+      content: "**Map unavailable**  \nHome Assistant will check again at the next refresh."
+  - type: glance
+    show_name: true
+    entities:
+      - entity: lawn_mower.lidax_ultra_2000_awd
+        name: Mower
+      - entity: sensor.lidax_ultra_2000_awd_battery
+        name: Battery
+      - entity: sensor.lidax_ultra_2000_awd_mapped_area
+        name: Lawn
+        icon: mdi:grass
+      - entity: sensor.lidax_ultra_2000_awd_mowing_sessions
+        name: Sessions
+        icon: mdi:counter
+  - type: entities
+    title: Controls
+    entities:
+      - entity: button.lidax_ultra_2000_awd_mow_zone_1
+        name: Mow zone 1
+      - entity: button.lidax_ultra_2000_awd_mow_zone_2
+        name: Mow zone 2
+      - entity: button.lidax_ultra_2000_awd_mow_zone_3
+        name: Mow zone 3
+      - entity: button.lidax_ultra_2000_awd_mow_zone_4
+        name: Mow zone 4

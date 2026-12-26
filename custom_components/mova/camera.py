@@ -73,19 +73,21 @@ class MowerCamera(MovaEntity, Camera):
         async with self._lock:
             if time.monotonic() - self._last_capture < REFRESH_SECONDS:
                 return
-            self._last_capture = time.monotonic()
             try:
                 image = await self._grab()
             except HomeAssistantError as exc:
                 self._last_error = str(exc)
                 _LOGGER.warning("Camera capture failed: %s", exc)
                 self.async_write_ha_state()
-                return
-            if image is not None:
-                self._last_image = image
-                self._last_error = None
-                self._captured_at = datetime.now(tz=UTC)
-                self.async_write_ha_state()
+            else:
+                if image is not None:
+                    self._last_image = image
+                    self._last_error = None
+                    self._captured_at = datetime.now(tz=UTC)
+                    self.async_write_ha_state()
+            finally:
+                # The throttle counts from the end, so captures rest.
+                self._last_capture = time.monotonic()
 
     async def _grab(self):
         """Capture one frame, leaving the camera off whatever happens."""

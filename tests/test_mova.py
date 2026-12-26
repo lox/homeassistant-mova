@@ -493,6 +493,27 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                     {"did": "42", "siid": 2, "aiid": 50, "in": [off]},
                 ]
 
+                # The throttle counts from the end of a capture, so a slow
+                # capture is followed by a rest, not the next one at once.
+                import time as time_module
+
+                class SlowStream(FakeStream):
+                    def still(self, timeout=25):
+                        time_module.sleep(0.12)
+                        return b"jpeg-bytes"
+
+                with (
+                    patch("custom_components.mova.camera.Stream", SlowStream),
+                    patch("custom_components.mova.xp2p_assets.ensure", fake_ensure),
+                    patch("custom_components.mova.camera.REFRESH_SECONDS", 0.06),
+                ):
+                    await snap("slow1.jpg")
+                    await hass.async_block_till_done(wait_background_tasks=True)
+                    count = len(events)
+                    await snap("slow2.jpg")
+                    await hass.async_block_till_done(wait_background_tasks=True)
+                    assert len(events) == count
+
             # While docked views serve the last frame without capturing.
             serve[0] = lambda: web.json_response(reading(6, 90))
             await entry.runtime_data.async_refresh()

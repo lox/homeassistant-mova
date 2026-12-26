@@ -70,15 +70,23 @@ class Mower(MovaEntity, LawnMowerEntity):
                 self.coordinator.client.task(self.coordinator.did, RESUME_TASK)
             )
             return
-        await self._control(self.coordinator.client.command(self.coordinator.did, "start"))
+        await self._control(
+            self.coordinator.client.command(self.coordinator.did, "start")
+        )
 
     async def async_pause(self):
-        await self._control(self.coordinator.client.command(self.coordinator.did, "pause"))
+        await self._control(
+            self.coordinator.client.command(self.coordinator.did, "pause")
+        )
 
     async def async_dock(self):
         if await self._current_activity() in TASK_STATES:
-            await self._control(self.coordinator.client.command(self.coordinator.did, "stop"))
+            await self._control(
+                self.coordinator.client.command(self.coordinator.did, "stop")
+            )
             # A dock sent while the task is still ending is acknowledged but
             # dropped; one live test lost it at zero delay and none at 1.5 s.
             await asyncio.sleep(1.5)
-        await self._control(self.coordinator.client.command(self.coordinator.did, "dock"))
+        await self._control(
+            self.coordinator.client.command(self.coordinator.did, "dock")
+        )

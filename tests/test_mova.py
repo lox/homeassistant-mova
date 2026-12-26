@@ -298,7 +298,12 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             await call("button", "press", button.entity_id)
             assert commands == [
                 {"did": "42", "siid": 5, "aiid": 1, "in": []},
-                {"did": "42", "siid": 2, "aiid": 50, "in": [{"m": "a", "p": 0, "o": 5}]},
+                {
+                    "did": "42",
+                    "siid": 2,
+                    "aiid": 50,
+                    "in": [{"m": "a", "p": 0, "o": 5}],
+                },
                 {"did": "42", "siid": 5, "aiid": 4, "in": []},
                 {"did": "42", "siid": 5, "aiid": 2, "in": []},
                 {"did": "42", "siid": 5, "aiid": 3, "in": []},

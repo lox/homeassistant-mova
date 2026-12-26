@@ -304,7 +304,11 @@ class Cloud:
         )
         if isinstance(reply, list) and len(reply) == 1 and isinstance(reply[0], dict):
             reply = reply[0]
-        if isinstance(reply, dict) and isinstance(reply.get("out"), list) and reply["out"]:
+        if (
+            isinstance(reply, dict)
+            and isinstance(reply.get("out"), list)
+            and reply["out"]
+        ):
             first = reply["out"][0]
             reply = first if isinstance(first, dict) else {}
         if not self._acked(reply):

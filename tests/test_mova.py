@@ -176,6 +176,8 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
         with (
             patch("custom_components.mova.cloud.BASE", str(server.make_url("/"))[:-1]),
             patch("custom_components.mova.load_headers", side_effect=dict),
+            # Keep background camera captures out of the earlier sections.
+            patch("custom_components.mova.camera.REFRESH_SECONDS", 10**9),
         ):
             flow = hass.config_entries.flow
             result = await flow.async_init("mova", context={"source": "user"})
@@ -370,11 +372,11 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 "button.lidax_ultra_2000_awd_mow_zone_3",
             }
 
-            # The camera entity snapshots through a live XP2P worker session.
+            # The camera entity captures in the background while the mower is
+            # out, serving every view from its cache inside the short image
+            # timeout Home Assistant allows.
             from custom_components.mova.video import VideoError
 
-            serve[0] = lambda: web.json_response(reading(2, 90))
-            await entry.runtime_data.async_refresh()
             (camera_state,) = hass.states.async_all("camera")
             assert camera_state.entity_id == "camera.lidax_ultra_2000_awd_camera"
             events = []
@@ -407,54 +409,80 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                     blocking=True,
                 )
 
+            on = {"m": "a", "p": 0, "o": 400, "d": {"on": True}}
+            off = {"m": "a", "p": 0, "o": 400, "d": {"on": False}}
+
+            serve[0] = lambda: web.json_response(reading(2, 90))
             with (
                 patch("custom_components.mova.camera.Stream", FakeStream),
                 patch("custom_components.mova.xp2p_assets.ensure", fake_ensure),
+                patch("custom_components.mova.camera.REFRESH_SECONDS", 120),
             ):
+                # One capture while the mower is out; snapshots serve it.
+                await entry.runtime_data.async_refresh()
+                await hass.async_block_till_done(wait_background_tasks=True)
+                assert events[:2] == [
+                    "ensure",
+                    ("worker", "p2p-text", events[1][2]),
+                ]
+                assert events[1][2].endswith("libiot_video_demo.so")
+                assert events[2:] == ["start", "still", "stop"]
                 await snap("cam.jpg")
-            assert (tmp_path / "cam.jpg").read_bytes() == b"jpeg-bytes"
-            on = {"m": "a", "p": 0, "o": 400, "d": {"on": True}}
-            off = {"m": "a", "p": 0, "o": 400, "d": {"on": False}}
-            assert commands[-2:] == [
-                {"did": "42", "siid": 2, "aiid": 50, "in": [on]},
-                {"did": "42", "siid": 2, "aiid": 50, "in": [off]},
-            ]
-            assert events[:2] == ["ensure", ("worker", "p2p-text", events[1][2])]
-            assert events[1][2].endswith("libiot_video_demo.so")
-            assert events[2:] == ["start", "still", "stop"]
+                assert (tmp_path / "cam.jpg").read_bytes() == b"jpeg-bytes"
+                assert commands[-2:] == [
+                    {"did": "42", "siid": 2, "aiid": 50, "in": [on]},
+                    {"did": "42", "siid": 2, "aiid": 50, "in": [off]},
+                ]
 
-            # A failed frame still switches the camera off and fails loudly.
-            class FailingStream(FakeStream):
-                def still(self, timeout=25):
-                    raise VideoError("no frame")
+                # A second refresh inside the interval captures nothing more.
+                await entry.runtime_data.async_refresh()
+                await hass.async_block_till_done(wait_background_tasks=True)
+                assert len(events) == 5
 
-            with (
-                patch("custom_components.mova.camera.Stream", FailingStream),
-                patch("custom_components.mova.xp2p_assets.ensure", fake_ensure),
-                pytest.raises(HomeAssistantError),
-            ):
+                # A failed capture keeps the last frame and switches off.
+                class FailingStream(FakeStream):
+                    def still(self, timeout=25):
+                        raise VideoError("no frame")
+
+                with (
+                    patch("custom_components.mova.camera.Stream", FailingStream),
+                    patch("custom_components.mova.xp2p_assets.ensure", fake_ensure),
+                    patch("custom_components.mova.camera.REFRESH_SECONDS", 0),
+                ):
+                    # A changed reading fires the coordinator listeners.
+                    serve[0] = lambda: web.json_response(reading(2, 89))
+                    await entry.runtime_data.async_refresh()
+                    await hass.async_block_till_done(wait_background_tasks=True)
+                assert commands[-2:] == [
+                    {"did": "42", "siid": 2, "aiid": 50, "in": [on]},
+                    {"did": "42", "siid": 2, "aiid": 50, "in": [off]},
+                ]
+                assert events[-3:] == [
+                    ("worker", "p2p-text", events[-3][2]),
+                    "start",
+                    "stop",
+                ]
                 await snap("failed.jpg")
-            assert commands[-1] == {"did": "42", "siid": 2, "aiid": 50, "in": [off]}
-            assert events[-3:] == [
-                ("worker", "p2p-text", events[-3][2]),
-                "start",
-                "stop",
-            ]
+                assert (tmp_path / "failed.jpg").read_bytes() == b"jpeg-bytes"
 
-            # While docked the entity serves the last still without commands.
+            # While docked nothing runs and the last frame is served.
             serve[0] = lambda: web.json_response(reading(6, 90))
             await entry.runtime_data.async_refresh()
+            await hass.async_block_till_done(wait_background_tasks=True)
             await snap("docked.jpg")
             assert (tmp_path / "docked.jpg").read_bytes() == b"jpeg-bytes"
             assert commands[-1] == {"did": "42", "siid": 2, "aiid": 50, "in": [off]}
 
-            # A withheld p2p info serves the last still and never switches the
-            # camera on.
+            # A withheld p2p info captures nothing and never switches on.
             no_p2p.append(True)
-            serve[0] = lambda: web.json_response(reading(2, 90))
-            await entry.runtime_data.async_refresh()
-            await snap("nop2p.jpg")
-            assert (tmp_path / "nop2p.jpg").read_bytes() == b"jpeg-bytes"
+            with (
+                patch("custom_components.mova.camera.Stream", FakeStream),
+                patch("custom_components.mova.xp2p_assets.ensure", fake_ensure),
+                patch("custom_components.mova.camera.REFRESH_SECONDS", 0),
+            ):
+                serve[0] = lambda: web.json_response(reading(2, 88))
+                await entry.runtime_data.async_refresh()
+                await hass.async_block_till_done(wait_background_tasks=True)
             assert commands[-1] == {"did": "42", "siid": 2, "aiid": 50, "in": [off]}
 
             serve[0] = lambda: web.Response(status=401)

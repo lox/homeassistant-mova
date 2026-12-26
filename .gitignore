@@ -4,3 +4,6 @@ node_modules/
 *.log
 __pycache__/
 custom_components/mova/client_headers.json
+custom_components/mova/xp2p/bin/dreame-xp2p-host-runner
+custom_components/mova/xp2p/bin/qemu-aarch64-static
+custom_components/mova/xp2p/lib/libiot_video_demo.so

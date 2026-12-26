@@ -143,28 +143,35 @@ class Stream:
         """Grab one JPEG frame from the local FLV stream."""
         if not self.url:
             raise VideoError("The XP2P stream is not running.")
-        return subprocess.check_output(
-            (
-                "ffmpeg",
-                "-nostdin",
-                "-loglevel",
-                "error",
-                "-i",
-                self.url,
-                "-an",
-                "-frames:v",
-                "1",
-                "-f",
-                "image2pipe",
-                "-vcodec",
-                "mjpeg",
-                "-q:v",
-                "2",
-                "-",
-            ),
-            stderr=subprocess.DEVNULL,
-            timeout=timeout,
-        )
+        try:
+            return subprocess.check_output(
+                (
+                    "ffmpeg",
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    self.url,
+                    "-an",
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "image2pipe",
+                    "-vcodec",
+                    "mjpeg",
+                    "-q:v",
+                    "2",
+                    "-",
+                ),
+                stderr=subprocess.DEVNULL,
+                timeout=timeout,
+            )
+        except (
+            subprocess.CalledProcessError,
+            subprocess.TimeoutExpired,
+            OSError,
+        ) as exc:
+            raise VideoError(f"The frame extraction failed: {exc}") from exc
 
     def stop(self):
         """Shut the worker down and remove its transient STUN file."""

@@ -1,12 +1,19 @@
 """Read-only MOVA mower integration."""
 
+import asyncio
 import logging
 from datetime import timedelta
 
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryError
+from homeassistant.core import SupportsResponse
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryError,
+    ServiceValidationError,
+)
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
     DataUpdateCoordinator,
@@ -14,6 +21,7 @@ from homeassistant.helpers.update_coordinator import (
 )
 
 from .cloud import Cloud, CloudError, Rejected, load_headers
+from .discovery import report
 from .map import render_map
 
 DOMAIN = "mova"
@@ -26,6 +34,27 @@ PLATFORMS = [
     Platform.BUTTON,
     Platform.CAMERA,
 ]
+
+
+async def async_setup(hass, config):
+    running = asyncio.Lock()
+
+    async def discover(call):
+        entries = hass.config_entries.async_loaded_entries(DOMAIN)
+        if len(entries) != 1:
+            raise ServiceValidationError(
+                "Discovery needs exactly one loaded MOVA mower"
+            )
+        if running.locked():
+            raise ServiceValidationError("MOVA discovery is already running")
+        async with running:
+            entry = entries[0]
+            return await report(entry.runtime_data.client, entry.unique_id)
+
+    async_register_admin_service(
+        hass, DOMAIN, "discover", discover, supports_response=SupportsResponse.ONLY
+    )
+    return True
 
 
 async def make_client(hass, data):

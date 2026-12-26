@@ -49,6 +49,14 @@ The MIT worker and its Apache-2.0 AOSP runtime are vendored with the integration
 
 The device also reports mapped area, zone, path and exclusion counts, Wi-Fi and cellular signal, lifetime area mown, mowing time and session count. Blade, brush and maintenance counters show minutes used since reset. Rain protection and delay describe the configured settings, not current rainfall or a countdown.
 
+## Discover other readings
+
+As an administrator, open **Developer tools → Actions**, select `mova.discover` and run it without arguments. It uses the loaded mower's session to request 45 candidate fields in eight sequential batches. This runs once, separately from normal polling. It doesn't change settings, download map files or start the camera.
+
+The response groups readings by status, settings, current run, maintenance, history counters, schedules, maps and camera status. It includes the firmware version if available. Numbers are raw values, not verified units. Strings and structured data show only type and length. `empty`, `omitted` and `rejected` describe this response, not permanent lack of support. `withheld` means the value was outside the report's safe range. If a batch fails, `stopped_at` identifies where the partial report ended. A rejected session stops the action without retrying.
+
+Candidate labels come from [Dreame Lawn Mower's protocol mappings](https://github.com/EvotecIT/homeassistant-dreamelawnmower/tree/main/custom_components/dreame_lawn_mower/dreame_lawn_mower_client). A returned field doesn't prove the corresponding feature works on your firmware.
+
 ## Read a real mower
 
 The checker sends **Australia** as the account country and connects to the **Singapore** server. If your account is registered elsewhere, skip this step.

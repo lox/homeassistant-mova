@@ -74,6 +74,7 @@ class Cloud:
         self.password = password
         self.expires = 0
         self.shard = None
+        self.firmware = None
         self.uid = None
         self._request_id = int(time.time() * 1000) % 10000
         # Commands and the poller share this client; rediscovery runs once.
@@ -169,6 +170,13 @@ class Cloud:
         except (KeyError, AttributeError, TypeError):
             raise CloudError("unexpected device list format") from None
         self.shard = shard if re.fullmatch(r"[0-9]+", shard) else "20000"
+        version = device.get("ver") or device.get("fw_ver")
+        self.firmware = (
+            version
+            if isinstance(version, str)
+            and re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){2}(?:_[0-9]{1,6})?", version)
+            else None
+        )
         uid = device.get("masterUid")
         # The TX video identity call wants the owning account's user id.
         self.uid = str(uid) if isinstance(uid, str) and uid.strip() else None
@@ -209,21 +217,25 @@ class Cloud:
                 self.shard = None
                 raise InventoryError
 
-    async def read(self, did):
+    async def properties(self, did, keys):
         await self._route(did)
-        params = [{"did": did, "siid": i, "piid": 1} for i in (2, 3, 1)]
+        params = [{"did": did, "siid": s, "piid": p} for s, p in keys]
         rows = await self._rpc(did, "get_properties", params)
         if not isinstance(rows, list):
             raise CloudError
-        values = {
-            r["siid"]: r.get("value")
+        return [
+            r
             for r in rows
             if isinstance(r, dict)
             and str(r.get("did", did)) == did
-            and r.get("code", 0) == 0
-            and r.get("piid") == 1
             and type(r.get("siid")) is int
-        }
+            and type(r.get("piid")) is int
+            and (r["siid"], r["piid"]) in keys
+        ]
+
+    async def read(self, did):
+        rows = await self.properties(did, ((2, 1), (3, 1), (1, 1)))
+        values = {r["siid"]: r.get("value") for r in rows if r.get("code", 0) == 0}
         battery = values.get(3)
         result = {
             "activity": values.get(2) if type(values.get(2)) is int else None,

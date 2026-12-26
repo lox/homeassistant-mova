@@ -141,6 +141,52 @@ async def test_late_subscriber_gets_codec_bootstrap():
         await runner.cleanup()
 
 
+async def test_idle_after_a_cold_start_switches_off():
+    import asyncio
+
+    from aiohttp import ClientSession, web
+
+    from custom_components.mova.relay import Relay
+
+    release = asyncio.Event()
+    stopped = []
+
+    async def start():
+        await release.wait()
+        return upstream_url
+
+    async def stop():
+        stopped.append("stop")
+
+    app = web.Application()
+
+    async def serve(request):
+        return web.Response(body=STREAM)
+
+    app.router.add_get("/up", serve)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    upstream_url = f"http://127.0.0.1:{runner.addresses[0][1]}/up"
+
+    async with ClientSession() as session:
+        relay = Relay(session, start, stop, idle_grace=0.1)
+        url = await relay.url()
+        reply = await session.get(url)
+        await asyncio.sleep(0.05)  # the cold start is under way
+        await reply.release()  # the only viewer leaves during it
+        assert stopped == []  # the early idle keeps the start alive
+        release.set()  # the start completes with nobody watching
+        for _ in range(100):
+            if stopped:
+                break
+            await asyncio.sleep(0.05)
+        assert stopped == ["stop"]  # idle retires it once it is live
+        await relay.close()
+        await runner.cleanup()
+
+
 async def test_relay_closes_subscribers_when_start_fails():
     from aiohttp import ClientSession
 

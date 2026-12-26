@@ -82,25 +82,27 @@ class Relay:
         self._sequence = {}  # codec setup tags by kind, for late joiners
         self._pending = b""
         self._idle_task = None
+        self._bind_lock = asyncio.Lock()
 
     async def url(self) -> str:
         """Bind the loopback listener once and return its FLV URL."""
-        if self._url is not None:
+        async with self._bind_lock:
+            if self._url is not None:
+                return self._url
+            token = secrets.token_hex(16)
+            application = web.Application()
+            application.router.add_get(f"/{token}.flv", self._handle)
+            self._runner = web.AppRunner(application, access_log=None)
+            await self._runner.setup()
+            site = web.TCPSite(self._runner, "127.0.0.1", 0)
+            await site.start()
+            addresses = self._runner.addresses
+            if not addresses:
+                await self._runner.cleanup()
+                self._runner = None
+                raise RelayError("The camera relay could not bind a socket.")
+            self._url = f"http://127.0.0.1:{addresses[0][1]}/{token}.flv"
             return self._url
-        token = secrets.token_hex(16)
-        application = web.Application()
-        application.router.add_get(f"/{token}.flv", self._handle)
-        self._runner = web.AppRunner(application, access_log=None)
-        await self._runner.setup()
-        site = web.TCPSite(self._runner, "127.0.0.1", 0)
-        await site.start()
-        addresses = self._runner.addresses
-        if not addresses:
-            await self._runner.cleanup()
-            self._runner = None
-            raise RelayError("The camera relay could not bind a socket.")
-        self._url = f"http://127.0.0.1:{addresses[0][1]}/{token}.flv"
-        return self._url
 
     async def close(self):
         """Stop the upstream and the listener; drop every subscriber."""
@@ -165,6 +167,12 @@ class Relay:
             started = True
             self._upstream_live = True
             self._upstream_error = None
+            if self._idle_task is not None and self._idle_task.done():
+                self._idle_task = None
+            if not self._subscribers and self._idle_task is None:
+                # Every viewer left during the cold start; arm the idle
+                # retirement now that the camera is finally running.
+                self._idle_task = self._create_task(self._idle())
             timeout = ClientTimeout(total=None, sock_read=90)
             async with self._session.get(upstream_url, timeout=timeout) as reply:
                 while True:

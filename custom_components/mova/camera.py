@@ -85,6 +85,11 @@ class MowerCamera(MovaEntity, Camera):
                     self._last_error = None
                     self._captured_at = datetime.now(tz=UTC)
                     self.async_write_ha_state()
+                else:
+                    # A view happened but the mower sent no stream: say so,
+                    # instead of leaving an old frame looking current.
+                    self._last_error = "The mower is not publishing its camera"
+                    self.async_write_ha_state()
             finally:
                 # The throttle counts from the end, so captures rest.
                 self._last_capture = time.monotonic()

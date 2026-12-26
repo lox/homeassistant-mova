@@ -120,7 +120,6 @@ class Stream:
         self.url = None
 
     def start(self):
-        self._stopped = False
         with tempfile.NamedTemporaryFile(
             "w", prefix="mova-stun-", suffix=".conf", delete=False
         ) as stun:

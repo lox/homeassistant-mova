@@ -15,6 +15,9 @@ import secrets
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
 IDLE_GRACE = 15.0
+# After a cold start finishes with no viewers, bridge the stream stack's
+# growing retry gaps so the camera is not cycled on and off.
+RETRY_GRACE = 90.0
 # A subscriber that falls this far behind is dropped, not buffered forever.
 SUBSCRIBER_BYTES = 4 << 20
 
@@ -123,7 +126,7 @@ class Relay:
         if self._idle_task is not None:
             self._idle_task.cancel()
             self._idle_task = None
-        if self._upstream is None:
+        if self._upstream is None or self._upstream.done():
             self._upstream = self._create_task(self._run_upstream())
         try:
             if self._header is not None:
@@ -132,8 +135,9 @@ class Relay:
                 chunk = await subscriber.take()
                 if chunk is None:
                     break
-                await response.write(chunk)
-        except (OSError, ClientError):
+                # A consumer that stops reading must not hold the stream.
+                await asyncio.wait_for(response.write(chunk), timeout=30)
+        except (OSError, ClientError, TimeoutError):
             pass  # A view closing ends its response; that is not an error.
         finally:
             self._subscribers.discard(subscriber)
@@ -141,9 +145,9 @@ class Relay:
                 self._idle_task = self._create_task(self._idle())
         return response
 
-    async def _idle(self):
+    async def _idle(self, grace: float | None = None):
         try:
-            await asyncio.sleep(self._idle_grace)
+            await asyncio.sleep(self._idle_grace if grace is None else grace)
         except asyncio.CancelledError:
             return
         if self._subscribers:
@@ -171,8 +175,9 @@ class Relay:
                 self._idle_task = None
             if not self._subscribers and self._idle_task is None:
                 # Every viewer left during the cold start; arm the idle
-                # retirement now that the camera is finally running.
-                self._idle_task = self._create_task(self._idle())
+                # retirement now that the camera is finally running, with
+                # a longer bridge than the stream stack's first retry gap.
+                self._idle_task = self._create_task(self._idle(RETRY_GRACE))
             timeout = ClientTimeout(total=None, sock_read=90)
             async with self._session.get(upstream_url, timeout=timeout) as reply:
                 while True:

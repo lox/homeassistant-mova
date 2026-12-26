@@ -182,12 +182,6 @@ class Stream:
             self.stop()
             raise
 
-    def still(self, timeout=25):
-        """Grab one JPEG frame from the local FLV stream."""
-        if not self.url:
-            raise VideoError("The XP2P stream is not running.")
-        return frame_from(self.url, timeout=timeout)
-
     def stop(self):
         """Shut the worker down and remove its transient STUN file."""
         self._stopped = True

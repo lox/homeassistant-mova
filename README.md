@@ -31,7 +31,7 @@ When upgrading, keep your generated headers and existing config entry. Charging 
 
 ## Add the map card
 
-Edit a dashboard, select **Add card → Manual** and paste [mower-card.yaml](mower-card.yaml). Replace every example entity ID with the corresponding ID from the MOVA device if they differ. The card uses built-in Home Assistant cards. Anyone who can view the map image can see the layout of your yard.
+Edit a dashboard, select **Add card → Manual** and paste [mower-card.yaml](mower-card.yaml). Replace every example entity ID with the corresponding ID from the MOVA device if they differ. The Controls section lists one button per zone of this four-zone lawn; edit the list to match your own zones. The card uses built-in Home Assistant cards. Anyone who can view the map image can see the layout of your yard.
 
 Green shows mowing zones, red marks no-go areas and orange lines connect zones. Blue lines show the saved track, which can be incomplete or from a previous run. Blank areas don't prove the mower missed them. The card doesn't track live position. It needs one populated polygon map. Missing or ambiguous maps show **Map unavailable**.
 

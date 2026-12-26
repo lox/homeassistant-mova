@@ -312,10 +312,11 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             await entry.runtime_data.async_refresh()
             serve[0] = lambda: web.json_response(reading(1, 73))
             await call("lawn_mower", "start_mowing", mower.entity_id)
-            # It also skips while the mower drives out for a task (19), so a
-            # start cannot replace a zone task that is already under way.
+            # It also refuses to start while the mower drives between the
+            # dock and a task (19), so a start cannot replace that task.
             serve[0] = lambda: web.json_response(reading(19, 100))
-            await call("lawn_mower", "start_mowing", mower.entity_id)
+            with pytest.raises(HomeAssistantError):
+                await call("lawn_mower", "start_mowing", mower.entity_id)
             assert len(commands) == 6
             # A command the mower rejects fails the service call, not silently.
             reject.append(1)

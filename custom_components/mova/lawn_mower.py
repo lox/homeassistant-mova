@@ -62,8 +62,7 @@ class Mower(MovaEntity, LawnMowerEntity):
 
     async def async_start_mowing(self):
         activity = await self._current_activity()
-        # Transit (19) already has its task; a start would replace it.
-        if activity in (1, 19):
+        if activity == 1:
             return
         if activity == 3:
             # Resume the paused task where it stopped.
@@ -71,6 +70,12 @@ class Mower(MovaEntity, LawnMowerEntity):
                 self.coordinator.client.task(self.coordinator.did, RESUME_TASK)
             )
             return
+        if activity == 19:
+            # Transit covers leaving for a task and heading home; starting
+            # could replace a task, so the caller retries once it settles.
+            raise HomeAssistantError(
+                "The mower is moving to or from a task; start it again shortly"
+            )
         await self._control(
             self.coordinator.client.command(self.coordinator.did, "start")
         )

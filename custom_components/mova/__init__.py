@@ -23,6 +23,7 @@ PLATFORMS = [
     Platform.SENSOR,
     Platform.BINARY_SENSOR,
     Platform.IMAGE,
+    Platform.BUTTON,
 ]
 
 
@@ -71,6 +72,9 @@ async def async_setup_entry(hass, entry):
         always_update=False,
     )
     await coordinator.async_config_entry_first_refresh()
+    # Entities send commands through the same client the coordinator reads with.
+    coordinator.client = client
+    coordinator.did = entry.unique_id
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 

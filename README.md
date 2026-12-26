@@ -2,7 +2,7 @@
 
 An unofficial Home Assistant integration for MOVA robotic lawn mowers, starting with the LiDAX Ultra 2000 AWD.
 
-The [Home Assistant component](custom_components/mova) shows the lawn map, saved track, mowing totals and maintenance counters. It refreshes every five minutes and can't start, stop or dock the mower. It supports one LiDAX Ultra 2000 AWD on an Australian MOVAhome account using the Singapore server.
+The [Home Assistant component](custom_components/mova) shows the lawn map, saved track, mowing totals and maintenance counters, and controls the mower: start, pause, dock, resume a paused task and mow one saved zone. It refreshes every five minutes. It supports one LiDAX Ultra 2000 AWD on an Australian MOVAhome account using the Singapore server.
 
 Use the [standalone checker](tools/status) to verify sign-in and battery status before installing. The component's cloud client and map renderer have read a real mower. We tested the entities and dashboard with Home Assistant Core 2026.12.2.
 
@@ -31,9 +31,15 @@ When upgrading, keep your generated headers and existing config entry. Charging 
 
 ## Add the map card
 
-Edit a dashboard, select **Add card → Manual** and paste [mower-card.yaml](mower-card.yaml). Replace every example entity ID with the corresponding ID from the MOVA device if they differ. The card uses built-in Home Assistant cards. Anyone who can view the map image can see the layout of your yard.
+Edit a dashboard, select **Add card → Manual** and paste [mower-card.yaml](mower-card.yaml). Replace every example entity ID with the corresponding ID from the MOVA device if they differ. The Controls section lists one button per zone of this four-zone lawn; edit the list to match your own zones. The card uses built-in Home Assistant cards. Anyone who can view the map image can see the layout of your yard.
 
 Green shows mowing zones, red marks no-go areas and orange lines connect zones. Blue lines show the saved track, which can be incomplete or from a previous run. Blank areas don't prove the mower missed them. The card doesn't track live position. It needs one populated polygon map. Missing or ambiguous maps show **Map unavailable**.
+
+## Control the mower
+
+The mower entity supports the standard lawn mower services `start_mowing`, `pause` and `dock`, which also appear as buttons in the entity's dialog and on the card. Starting a paused mower resumes its task where it stopped. Docking first stops any running task, waits for the mower to settle, then sends it home. Commands await the mower's own acknowledgement and fail the service call when the mower does not confirm.
+
+Each saved map zone also gets a **Mow zone N** button, which starts mowing that zone only. The buttons come from the zone ids in the saved map: they appear once the map first reads, and new zones gain buttons as the map grows. Zone ids are the map's zone numbering, matching the app.
 
 The device also reports mapped area, zone, path and exclusion counts, Wi-Fi and cellular signal, lifetime area mown, mowing time and session count. Blade, brush and maintenance counters show minutes used since reset. Rain protection and delay describe the configured settings, not current rainfall or a countdown.
 

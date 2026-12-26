@@ -1,5 +1,6 @@
 """Read one Australian LiDAX via the Singapore MOVAhome service."""
 
+import asyncio
 import hashlib
 import json
 import re
@@ -16,6 +17,13 @@ from aiohttp import (
 
 BASE = "https://sg.iot.mova-tech.com:13267"
 MODEL = "mova.mower.g2584a"
+
+# Mower service 5 actions, as the app sends them: start, stop, dock, pause.
+ACTIONS = {"start": (5, 1), "stop": (5, 2), "dock": (5, 3), "pause": (5, 4)}
+
+# App task operations multiplexed on action 2.50, like the app's own controls.
+RESUME_TASK = 5
+ZONE_TASK = 102
 
 
 class CloudError(Exception):
@@ -45,6 +53,8 @@ class Cloud:
         self.expires = 0
         self.shard = None
         self._request_id = int(time.time() * 1000) % 10000
+        # Commands and the poller share this client; rediscovery runs once.
+        self._route_lock = asyncio.Lock()
 
     async def _post(self, path, **kwargs):
         try:
@@ -103,7 +113,6 @@ class Cloud:
         self.expires = time.monotonic() + ttl * 0.9
 
     async def discover(self):
-        self.shard = None
         if time.monotonic() >= self.expires:
             await self._login()
         reply = await self._post(
@@ -160,11 +169,22 @@ class Cloud:
             raise CloudError
         return data.get("result")
 
+    async def _route(self, did):
+        """Reuse the command shard, or rediscover when the session may have expired.
+
+        The shard keeps its value until a new one is confirmed, so a request
+        racing rediscovery never posts through a half-cleared route.
+        """
+        if self.shard is not None and time.monotonic() < self.expires:
+            return
+        async with self._route_lock:
+            stale = self.shard is None or time.monotonic() >= self.expires
+            if stale and await self.discover() != did:
+                self.shard = None
+                raise InventoryError
+
     async def read(self, did):
-        refresh = self.shard is None or time.monotonic() >= self.expires
-        if refresh and await self.discover() != did:
-            self.shard = None
-            raise InventoryError
+        await self._route(did)
         params = [{"did": did, "siid": i, "piid": 1} for i in (2, 3, 1)]
         rows = await self._rpc(did, "get_properties", params)
         if not isinstance(rows, list):
@@ -250,6 +270,59 @@ class Cloud:
         ):
             return {}
         return item["d"]
+
+    @staticmethod
+    def _acked(item):
+        # The mower reports its own result in r; success is zero.
+        return (
+            isinstance(item, dict)
+            and item.get("r") == 0
+            and (not isinstance(item.get("d"), dict) or item["d"].get("r") in (None, 0))
+        )
+
+    async def command(self, did, name):
+        """Run one mower service 5 action and require its acknowledgement."""
+        siid, aiid = ACTIONS[name]
+        await self._route(did)
+        result = await self._rpc(
+            did, "action", {"did": did, "siid": siid, "aiid": aiid, "in": []}
+        )
+        # The mower answers with a per-action envelope: r inside each out value.
+        ok = (
+            isinstance(result, dict)
+            and result.get("code") == 0
+            and isinstance(result.get("out"), list)
+            and result["out"]
+            and all(
+                isinstance(entry, dict)
+                and entry.get("code") == 0
+                and self._acked(entry.get("value"))
+                for entry in result["out"]
+            )
+        )
+        if not ok:
+            raise CloudError
+
+    async def task(self, did, operation, data=None):
+        """Run one app task control on the multiplexed action 2.50."""
+        payload = {"m": "a", "p": 0, "o": operation}
+        if data is not None:
+            payload["d"] = data
+        await self._route(did)
+        reply = await self._rpc(
+            did, "action", {"did": did, "siid": 2, "aiid": 50, "in": [payload]}
+        )
+        if isinstance(reply, list) and len(reply) == 1 and isinstance(reply[0], dict):
+            reply = reply[0]
+        if (
+            isinstance(reply, dict)
+            and isinstance(reply.get("out"), list)
+            and reply["out"]
+        ):
+            first = reply["out"][0]
+            reply = first if isinstance(first, dict) else {}
+        if not self._acked(reply):
+            raise CloudError
 
     async def map_data(self, did):
         reply = await self._post(

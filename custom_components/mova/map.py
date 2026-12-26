@@ -33,15 +33,20 @@ def render_map(batch):
         ]
         (lawn,) = [m for m in maps if m["mowingAreas"]["value"]]
         groups = []
+        zone_ids = set()
         for key in ("mowingAreas", "forbiddenAreas", "paths"):
             paths = []
-            for _, record in lawn[key]["value"]:
+            for index, record in lawn[key]["value"]:
                 points = [(int(p["x"]), -int(p["y"])) for p in record["path"]]
                 if len(points) < (2 if key == "paths" else 3) or record.get(
                     "shapeType", 0
                 ) not in (0, 1):
                     raise ValueError
                 paths.append(points)
+                if key == "mowingAreas" and type(index) is int and 0 < index < 100:
+                    # The saved map indexes zones from one; the app mows these.
+                    # Odd indices only lose their button, not the whole map.
+                    zone_ids.add(index)
             groups.append(paths)
         zones, exclusions, links = groups
         area = float(lawn["totalArea"])
@@ -115,6 +120,7 @@ def render_map(batch):
         "png": output.getvalue(),
         "mapped": round(area, 2),
         "zones": len(zones),
+        "zone_ids": sorted(zone_ids),
         "exclusions": len(exclusions),
         "paths": len(links),
     }

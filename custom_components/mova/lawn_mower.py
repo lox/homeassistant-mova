@@ -1,5 +1,7 @@
 """Mower activity with start, pause and dock control."""
 
+import asyncio
+
 from homeassistant.components.lawn_mower import (
     LawnMowerActivity,
     LawnMowerEntity,
@@ -18,8 +20,8 @@ ACTIVITIES = {
     5: LawnMowerActivity.RETURNING,
     6: LawnMowerActivity.DOCKED,
     13: LawnMowerActivity.DOCKED,
-    # 19 is the app-driven drive home, observed after a dock command.
-    19: LawnMowerActivity.RETURNING,
+    # 19 is the app-driven transit drive: leaving for a task or heading home.
+    19: LawnMowerActivity.IDLE,
 }
 
 # A task is running in these states, so docking ends it first, like the app.
@@ -69,4 +71,7 @@ class Mower(MovaEntity, LawnMowerEntity):
     async def async_dock(self):
         if self.coordinator.data.get("activity") in TASK_STATES:
             await self._control(self.coordinator.client.command(self.coordinator.did, "stop"))
+            # A dock sent while the task is still ending is acknowledged but
+            # dropped; one live test lost it at zero delay and none at 1.5 s.
+            await asyncio.sleep(1.5)
         await self._control(self.coordinator.client.command(self.coordinator.did, "dock"))

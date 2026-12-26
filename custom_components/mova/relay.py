@@ -37,15 +37,19 @@ class _Subscriber:
     def __init__(self):
         self.chunks = []
         self.bytes = 0
+        self.dropped = False
         self.event = asyncio.Event()
 
     def offer(self, chunk: bytes | None):
+        if self.dropped:
+            return  # already behind: no more backlog behind the marker
         self.chunks.append(chunk)
         self.bytes += len(chunk or b"")
         # The limit is the backlog, not everything ever sent, so a live
         # viewer that keeps up never falls over it.
         if chunk is not None and self.bytes > SUBSCRIBER_BYTES:
             self.chunks.append(None)  # too far behind: end the response
+            self.dropped = True
         self.event.set()
 
     async def take(self) -> bytes | None:
@@ -266,11 +270,13 @@ class Relay:
     async def _stop_upstream_if_running(self):
         # The task's own finally clears _upstream after it has stopped the
         # camera, so a viewer racing the teardown reuses or retries rather
-        # than starting a second worker beside the dying one.
+        # than starting a second worker beside the dying one. The shield
+        # keeps an idle-task cancellation from cutting the camera-off short.
         task = self._upstream
         if task is not None:
             task.cancel()
             try:
-                await task
+                await asyncio.shield(task)
             except asyncio.CancelledError:
-                pass
+                if not task.done():
+                    raise

@@ -41,6 +41,10 @@ The mower entity supports the standard lawn mower services `start_mowing`, `paus
 
 Each saved map zone also gets a **Mow zone N** button, which starts mowing that zone only. The buttons come from the zone ids in the saved map: they appear once the map first reads, and new zones gain buttons as the map grows. Zone ids are the map's zone numbering, matching the app.
 
+## Watch the camera live
+
+The camera entity also supports **live streaming**: opening the camera card in Home Assistant plays the TrueGuard camera over HLS or WebRTC. Home Assistant's stream stack reads a loopback HTTP-FLV relay that the entity owns: the first viewer switches the camera on and starts the pinned XP2P worker once, every viewer shares that single connection, and the camera switches off again 15 seconds after the last viewer leaves. Snapshots pull their frame from the same relay, so the mower's single-consumer camera is never opened twice, and the first frame of a cold stream can take up to a few minutes to arrive while the worker connects.
+
 ## Snapshot the camera
 
 The **Camera** entity serves frames from the TrueGuard front camera. Home Assistant delivers camera images on a timeout far shorter than one capture takes, so a view starts a capture in the background and is served from the cache: the first view of a mowing session shows no frame yet, and the next view a minute or two later shows the captured one. Each capture provisions the vendor's TX video credentials, switches the camera on (app task 400), starts the pinned XP2P host worker, pulls one JPEG from the local FLV with ffmpeg, and switches the camera off. Captures are throttled to one every two minutes per view demand, the `last_error` attribute names the latest failure, and a docked mower keeps serving its last captured frame, since the mower blocks its stream in the dock.

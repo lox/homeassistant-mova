@@ -1,5 +1,6 @@
 """Read one Australian LiDAX via the Singapore MOVAhome service."""
 
+import asyncio
 import hashlib
 import json
 import re
@@ -52,6 +53,8 @@ class Cloud:
         self.expires = 0
         self.shard = None
         self._request_id = int(time.time() * 1000) % 10000
+        # Commands and the poller share this client; rediscovery runs once.
+        self._route_lock = asyncio.Lock()
 
     async def _post(self, path, **kwargs):
         try:
@@ -110,7 +113,6 @@ class Cloud:
         self.expires = time.monotonic() + ttl * 0.9
 
     async def discover(self):
-        self.shard = None
         if time.monotonic() >= self.expires:
             await self._login()
         reply = await self._post(
@@ -168,11 +170,18 @@ class Cloud:
         return data.get("result")
 
     async def _route(self, did):
-        """Reuse the command shard, or rediscover when the session may have expired."""
-        refresh = self.shard is None or time.monotonic() >= self.expires
-        if refresh and await self.discover() != did:
-            self.shard = None
-            raise InventoryError
+        """Reuse the command shard, or rediscover when the session may have expired.
+
+        The shard keeps its value until a new one is confirmed, so a request
+        racing rediscovery never posts through a half-cleared route.
+        """
+        if self.shard is not None and time.monotonic() < self.expires:
+            return
+        async with self._route_lock:
+            stale = self.shard is None or time.monotonic() >= self.expires
+            if stale and await self.discover() != did:
+                self.shard = None
+                raise InventoryError
 
     async def read(self, did):
         await self._route(did)

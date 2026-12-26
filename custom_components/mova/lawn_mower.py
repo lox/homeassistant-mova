@@ -62,7 +62,8 @@ class Mower(MovaEntity, LawnMowerEntity):
 
     async def async_start_mowing(self):
         activity = await self._current_activity()
-        if activity == 1:
+        # Transit (19) already has its task; a start would replace it.
+        if activity in (1, 19):
             return
         if activity == 3:
             # Resume the paused task where it stopped.

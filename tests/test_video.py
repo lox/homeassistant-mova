@@ -139,6 +139,25 @@ def test_stop_during_start_tears_down_the_worker():
     process.wait.assert_called()
 
 
+def test_still_rejects_an_empty_frame():
+    from unittest.mock import patch
+
+    from custom_components.mova.video import Stream, VideoError
+
+    stream = Stream(
+        ("/bin/true",),
+        {},
+        {"channel_id": "c", "product_id": "p", "device_name": "d", "p2p_info": "x"},
+        "/l/lib.so",
+    )
+    stream.url = "http://127.0.0.1:9/ipc.flv"
+    with (
+        patch("custom_components.mova.video.subprocess.check_output", return_value=b""),
+        pytest.raises(VideoError),
+    ):
+        stream.still()
+
+
 def test_vendored_runtime_files_verify():
     names = [name for name in xp2p_assets.PINS if xp2p_assets._broken(name)]
     # The worker is regenerated from its embedded blob on first use.

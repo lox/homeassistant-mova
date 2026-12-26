@@ -471,6 +471,28 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                     == "The mower camera did not deliver a frame"
                 )
 
+                # An empty frame is not cached, and a failing stop still
+                # leaves the camera switched off.
+                class EmptyStopStream(FakeStream):
+                    def still(self, timeout=25):
+                        raise VideoError("The frame extraction produced no image.")
+
+                    def stop(self):
+                        raise OSError("stop failed")
+
+                with (
+                    patch("custom_components.mova.camera.Stream", EmptyStopStream),
+                    patch("custom_components.mova.xp2p_assets.ensure", fake_ensure),
+                    patch("custom_components.mova.camera.REFRESH_SECONDS", 0),
+                ):
+                    await snap("emptyframe.jpg")
+                    assert (tmp_path / "emptyframe.jpg").read_bytes() == b"jpeg-bytes"
+                    await hass.async_block_till_done(wait_background_tasks=True)
+                assert commands[-2:] == [
+                    {"did": "42", "siid": 2, "aiid": 50, "in": [on]},
+                    {"did": "42", "siid": 2, "aiid": 50, "in": [off]},
+                ]
+
             # While docked views serve the last frame without capturing.
             serve[0] = lambda: web.json_response(reading(6, 90))
             await entry.runtime_data.async_refresh()

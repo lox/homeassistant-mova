@@ -127,7 +127,10 @@ class MowerCamera(MovaEntity, Camera):
             ) from exc
         finally:
             if stream is not None:
-                await asyncio.to_thread(stream.stop)
+                try:
+                    await asyncio.to_thread(stream.stop)
+                except (OSError, VideoError):
+                    pass  # The camera still has to be switched off.
             try:
                 await client.camera(did, False)
             except (Rejected, CloudError):

@@ -149,7 +149,7 @@ class Stream:
         if not self.url:
             raise VideoError("The XP2P stream is not running.")
         try:
-            return subprocess.check_output(
+            frame = subprocess.check_output(
                 (
                     "ffmpeg",
                     "-nostdin",
@@ -177,6 +177,9 @@ class Stream:
             OSError,
         ) as exc:
             raise VideoError(f"The frame extraction failed: {exc}") from exc
+        if not frame:
+            raise VideoError("The frame extraction produced no image.")
+        return frame
 
     def stop(self):
         """Shut the worker down and remove its transient STUN file."""

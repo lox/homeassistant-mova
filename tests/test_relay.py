@@ -1,17 +1,39 @@
 """Unit tests for the lazy loopback FLV relay."""
 
-import asyncio
-
 import pytest
-from aiohttp import ClientSession, web
 
-from custom_components.mova.relay import Relay
-
-FLV = b"FLV\x01\x05\x00\x00\x00\x09\x00\x00\x00\x00" + b"tag-one" + b"tag-two"
+pytestmark = pytest.mark.asyncio
 
 
-@pytest.mark.asyncio
+def flv_tag(tag_type: int, body: bytes, timestamp: int = 0) -> bytes:
+    """Frame one FLV tag: 11-byte header, body, previous-tag size."""
+    size = len(body).to_bytes(3, "big")
+    stamp = timestamp.to_bytes(4, "big")
+    return (
+        bytes([tag_type])
+        + size
+        + stamp
+        + b"\x00\x00\x00"
+        + body
+        + (len(body) + 11).to_bytes(4, "big")
+    )
+
+
+HEADER = b"FLV\x01\x05\x00\x00\x00\x09\x00\x00\x00\x00"
+# A video sequence header (AVC packet type 0) and two ordinary tags.
+SEQUENCE = flv_tag(9, b"\x17\x00\x01\x02sps-pps")
+KEYFRAME = flv_tag(9, b"\x17\x01\x00keyframe")
+AUDIO = flv_tag(8, b"\xaf\x00audio")
+STREAM = HEADER + SEQUENCE + KEYFRAME + AUDIO
+
+
 async def test_relay_starts_lazily_and_fans_out():
+    import asyncio
+
+    from aiohttp import ClientSession, web
+
+    from custom_components.mova.relay import Relay
+
     started = []
     stopped = []
 
@@ -23,7 +45,11 @@ async def test_relay_starts_lazily_and_fans_out():
         stopped.append("stop")
 
     app = web.Application()
-    app.router.add_get("/up", lambda request: web.Response(body=FLV))
+
+    async def serve(request):
+        return web.Response(body=STREAM)
+
+    app.router.add_get("/up", serve)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", 0)
@@ -42,12 +68,12 @@ async def test_relay_starts_lazily_and_fans_out():
 
         first = await read_body()
         assert started == ["start"]
-        assert first == FLV  # the header and every tag arrived
+        assert first == STREAM  # header and every whole tag arrived
 
         # A second consumer after the stream ended starts it again.
         second = await read_body()
         assert started == ["start", "start"]
-        assert second == FLV
+        assert second == STREAM
 
         await asyncio.sleep(0.15)
         assert stopped == ["stop", "stop"]
@@ -56,8 +82,70 @@ async def test_relay_starts_lazily_and_fans_out():
         await runner.cleanup()
 
 
-@pytest.mark.asyncio
+async def test_late_subscriber_gets_codec_bootstrap():
+    import asyncio
+
+    from aiohttp import ClientSession, web
+
+    from custom_components.mova.relay import Relay
+
+    released = asyncio.Event()
+    live = asyncio.Event()
+    sent = 0
+
+    async def start():
+        return upstream_url
+
+    async def stop():
+        pass
+
+    app = web.Application()
+
+    async def serve(request):
+        nonlocal sent
+        response = web.StreamResponse()
+        await response.prepare(request)
+        await response.write(HEADER + SEQUENCE + KEYFRAME)
+        sent = 3
+        live.set()
+        await released.wait()
+        await response.write(AUDIO)
+        return response
+
+    app.router.add_get("/up", serve)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    upstream_url = f"http://127.0.0.1:{runner.addresses[0][1]}/up"
+
+    async with ClientSession() as session:
+        relay = Relay(session, start, stop, idle_grace=60)
+        url = await relay.url()
+
+        early_reply = await session.get(url)
+        early_first = await early_reply.content.read(
+            len(HEADER) + len(SEQUENCE) + len(KEYFRAME)
+        )
+        await live.wait()
+        # A late joiner receives the header and the codec setup first.
+        late_reply = await session.get(url)
+        late_bootstrap = await late_reply.content.read(len(HEADER) + len(SEQUENCE))
+        assert late_bootstrap == HEADER + SEQUENCE
+        released.set()
+        early_audio = await early_reply.content.read(len(AUDIO))
+        assert early_first + early_audio == STREAM
+        await early_reply.release()
+        await late_reply.release()
+        await relay.close()
+        await runner.cleanup()
+
+
 async def test_relay_closes_subscribers_when_start_fails():
+    from aiohttp import ClientSession
+
+    from custom_components.mova.relay import Relay
+
     async def start():
         raise RuntimeError("no camera")
 
@@ -73,8 +161,13 @@ async def test_relay_closes_subscribers_when_start_fails():
         await relay.close()
 
 
-@pytest.mark.asyncio
 async def test_relay_close_stops_the_upstream():
+    import asyncio
+
+    from aiohttp import ClientSession, web
+
+    from custom_components.mova.relay import Relay
+
     started = []
     stopped = []
 
@@ -89,7 +182,7 @@ async def test_relay_close_stops_the_upstream():
 
     async def slow(request):
         await asyncio.sleep(60)
-        return web.Response(body=FLV)
+        return web.Response(body=STREAM)
 
     app.router.add_get("/up", slow)
     runner = web.AppRunner(app)

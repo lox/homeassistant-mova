@@ -41,6 +41,7 @@ class MowerCamera(MovaEntity, Camera):
         Camera.__init__(self)
         self._last_image = None
         self._last_capture = 0.0
+        self._capturing = False
         self._captured_at = None
         self._last_error = None
         self._relay = None
@@ -79,8 +80,9 @@ class MowerCamera(MovaEntity, Camera):
         """Schedule a capture when the mower can stream and the cache is stale."""
         if self.coordinator.data.get("activity") in DOCKED:
             return
-        if time.monotonic() - self._last_capture < REFRESH_SECONDS:
+        if self._capturing or time.monotonic() - self._last_capture < (REFRESH_SECONDS):
             return
+        self._capturing = True
         self.platform.config_entry.async_create_background_task(
             self.hass, self._capture(), "mova camera refresh"
         )
@@ -108,25 +110,16 @@ class MowerCamera(MovaEntity, Camera):
         finally:
             # The throttle counts from the end, so captures rest.
             self._last_capture = time.monotonic()
+            self._capturing = False
 
     async def _grab(self):
         """Capture one frame through the relay, which owns the camera."""
         url = await self._ensure_relay().url()
         try:
-            # The first frame waits for the worker the relay starts.
+            # The first frame of a cold stream waits for the worker, so
+            # ffmpeg must outlive the worker's own startup budget.
             return await asyncio.wait_for(
-                asyncio.to_thread(frame_from, url),
-                timeout=START_TIMEOUT + 55,
-            )
-        except CAPTURE_ERRORS as exc:
-            raise HomeAssistantError(
-                "The mower camera did not deliver a frame"
-            ) from exc
-        url = await self._ensure_relay().url()
-        try:
-            # The first frame waits for the worker the relay starts.
-            return await asyncio.wait_for(
-                asyncio.to_thread(frame_from, url),
+                asyncio.to_thread(frame_from, url, START_TIMEOUT + 50),
                 timeout=START_TIMEOUT + 55,
             )
         except CAPTURE_ERRORS as exc:

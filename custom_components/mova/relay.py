@@ -2,9 +2,10 @@
 
 Home Assistant's stream stack ingests the local HTTP-FLV URL that
 ``stream_source`` returns and serves it as HLS or WebRTC. The relay starts
-the camera and the XP2P worker when the first consumer connects, tees the
-FLV to every subscriber, and switches the camera off again after the last
-consumer has been gone for the idle grace.
+the camera and the XP2P worker when the first consumer connects, tees whole
+FLV tags to every subscriber with the header and codec setup first, and
+switches the camera off again after the last consumer has been gone for
+the idle grace.
 """
 
 import asyncio
@@ -13,15 +14,43 @@ import secrets
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
-FLV_HEADER_START = b"FLV"
 IDLE_GRACE = 15.0
-QUEUE_DEPTH = 32
+# A subscriber that falls this far behind is dropped, not buffered forever.
+SUBSCRIBER_BYTES = 4 << 20
 
 _LOGGER = logging.getLogger(__name__)
+
+_TAG_HEADER = 11
+_PREVIOUS_SIZE = 4
 
 
 class RelayError(RuntimeError):
     """The relay could not serve the mower camera."""
+
+
+class _Subscriber:
+    """One consumer's bounded chunk mailbox."""
+
+    def __init__(self):
+        self.chunks = []
+        self.bytes = 0
+        self.event = asyncio.Event()
+
+    def offer(self, chunk: bytes | None):
+        self.chunks.append(chunk)
+        self.bytes += len(chunk or b"")
+        if chunk is not None and self.bytes > SUBSCRIBER_BYTES:
+            self.chunks.append(None)  # too far behind: end the response
+        self.event.set()
+
+    async def take(self) -> bytes | None:
+        while not self.chunks:
+            await self.event.wait()
+        chunk = self.chunks.pop(0)
+        if not self.chunks:
+            # Keep the drained event from spinning a later wait.
+            self.event.clear()
+        return chunk
 
 
 class Relay:
@@ -44,8 +73,8 @@ class Relay:
         self._url = None
         self._subscribers = set()
         self._upstream = None
-        self._upstream_started = False
         self._header = None
+        self._sequence = {}  # codec setup tags by kind, for late joiners
         self._pending = b""
         self._idle_task = None
 
@@ -82,8 +111,8 @@ class Relay:
     async def _handle(self, request: web.Request) -> web.StreamResponse:
         response = web.StreamResponse()
         await response.prepare(request)
-        queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=QUEUE_DEPTH)
-        self._subscribers.add(queue)
+        subscriber = _Subscriber()
+        self._subscribers.add(subscriber)
         if self._idle_task is not None:
             self._idle_task.cancel()
             self._idle_task = None
@@ -91,16 +120,16 @@ class Relay:
             self._upstream = self._create_task(self._run_upstream())
         try:
             if self._header is not None:
-                await response.write(self._header)
+                await response.write(self._bootstrap())
             while True:
-                chunk = await queue.get()
+                chunk = await subscriber.take()
                 if chunk is None:
                     break
                 await response.write(chunk)
         except (OSError, ClientError):
             pass  # A view closing ends its response; that is not an error.
         finally:
-            self._subscribers.discard(queue)
+            self._subscribers.discard(subscriber)
             if not self._subscribers and self._idle_task is None:
                 self._idle_task = self._create_task(self._idle())
         return response
@@ -137,20 +166,19 @@ class Relay:
             if started:
                 await self._stop_upstream()
             self._header = None
+            self._sequence = {}
             self._pending = b""
             self._upstream = None
-            for queue in self._subscribers:
-                self._offer(queue, None)
+            for subscriber in self._subscribers:
+                subscriber.offer(None)
 
     def _feed(self, chunk: bytes):
+        self._pending += chunk
         if self._header is None:
-            self._pending += chunk
-            if not self._pending.startswith(FLV_HEADER_START):
-                if len(self._pending) >= 9:
-                    # Not an FLV stream at all; keep only a retry prefix.
-                    self._pending = self._pending[-4:]
-                return
             if len(self._pending) < 13:
+                return
+            if not self._pending.startswith(b"FLV"):
+                self._pending = b""
                 return
             length = int.from_bytes(self._pending[5:9], "big")
             if length < 9 or length > 1 << 20:
@@ -160,30 +188,53 @@ class Relay:
             if len(self._pending) < total:
                 return
             self._header = self._pending[:total]
-            chunk = self._pending[total:]
-            self._pending = b""
+            self._pending = self._pending[total:]
             # Subscribers that joined before the header parsed get it now,
             # before any of the tags that follow it.
-            for queue in list(self._subscribers):
-                self._offer(queue, self._header)
-            if not chunk:
+            for subscriber in self._subscribers:
+                subscriber.offer(self._header)
+        # Whole FLV tags only, so a subscriber can join at any boundary.
+        while True:
+            if len(self._pending) < _TAG_HEADER:
                 return
-        for queue in list(self._subscribers):
-            self._offer(queue, chunk)
+            size = int.from_bytes(self._pending[1:4], "big")
+            if size > 1 << 24:
+                self._pending = b""
+                return
+            end = _TAG_HEADER + size + _PREVIOUS_SIZE
+            if len(self._pending) < end:
+                return
+            tag, self._pending = self._pending[:end], self._pending[end:]
+            kind = self._sequence_kind(tag)
+            if kind is not None:
+                self._sequence[kind] = tag
+            for subscriber in self._subscribers:
+                subscriber.offer(tag)
 
     @staticmethod
-    def _offer(queue, chunk):
-        try:
-            queue.put_nowait(chunk)
-        except asyncio.QueueFull:
-            # A subscriber that cannot keep up ends its response early.
-            try:
-                queue.put_nowait(None)
-            except asyncio.QueueFull:
-                pass
+    def _sequence_kind(tag: bytes) -> int | None:
+        """Return the kind for codec-setup tags late joiners must receive."""
+        tag_type = tag[0]
+        body = tag[_TAG_HEADER:]
+        if len(body) < 2:
+            return None
+        if tag_type == 8 and body[0] & 0xF0 == 0xA0 and body[1] == 0:
+            return 8  # AAC sequence header
+        if tag_type == 9 and body[0] & 0x0F == 7 and body[1] == 0:
+            return 9  # AVC sequence header with SPS/PPS
+        return None
+
+    def _bootstrap(self) -> bytes:
+        header = self._header or b""
+        parts = [header]
+        parts.extend(self._sequence[kind] for kind in sorted(self._sequence))
+        return b"".join(parts)
 
     async def _stop_upstream_if_running(self):
-        task, self._upstream = self._upstream, None
+        # The task's own finally clears _upstream after it has stopped the
+        # camera, so a viewer racing the teardown reuses or retries rather
+        # than starting a second worker beside the dying one.
+        task = self._upstream
         if task is not None:
             task.cancel()
             try:

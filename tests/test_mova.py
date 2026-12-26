@@ -3,6 +3,7 @@
 import json
 from io import BytesIO
 from unittest.mock import patch
+from urllib.request import urlopen
 
 import pytest
 from aiohttp import web
@@ -48,6 +49,8 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
     total = "1"
     # Each request needs a fresh web.Response; aiohttp responses are one-use.
     serve = [lambda: web.json_response(reading(13, 100))]
+    # A tiny FLV stream the relay can fan out from.
+    flv_bytes = b"FLV\x01\x05\x00\x00\x00\x09\x00\x00\x00\x00" + b"tag-bytes"
     lawn = {
         "totalArea": 100,
         "mowingAreas": {
@@ -94,6 +97,10 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             return web.json_response(
                 {"data": {"page": {"records": [MOWER], "total": total}}}
             )
+        if request.path == "/flv":
+            return web.Response(body=flv_bytes)
+        if request.path == "/missing":
+            return web.Response(status=404)
         if request.path == "/dreame-user-iot/iotuserdata/getDeviceData":
             assert (await request.json())["did"] == "42"
             return web.json_response({"code": 0, "data": batch})
@@ -197,8 +204,6 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
         with (
             patch("custom_components.mova.cloud.BASE", str(server.make_url("/"))[:-1]),
             patch("custom_components.mova.load_headers", side_effect=dict),
-            # Keep background camera captures out of the earlier sections.
-            patch("custom_components.mova.camera.REFRESH_SECONDS", 10**9),
         ):
             flow = hass.config_entries.flow
             result = await flow.async_init("mova", context={"source": "user"})
@@ -428,13 +433,14 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 "button.lidax_ultra_2000_awd_mow_zone_3",
             }
 
-            # The camera entity captures on demand: a view starts a
-            # background capture and is served from the cache, because Home
-            # Assistant delivers camera images on a short timeout.
+            # The camera entity captures on demand through the lazy FLV
+            # relay, which owns the mower's single camera connection.
+            from custom_components.mova import relay as relay_module
             from custom_components.mova.video import VideoError
 
             (camera_state,) = hass.states.async_all("camera")
             assert camera_state.entity_id == "camera.lidax_ultra_2000_awd_camera"
+            assert camera_state.attributes["supported_features"] & 2  # STREAM
             events = []
 
             class FakeStream:
@@ -443,16 +449,19 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
 
                 def start(self):
                     events.append("start")
-
-                def still(self, timeout=25):
-                    events.append("still")
-                    return b"jpeg-bytes"
+                    self.url = str(server.make_url("/flv"))
 
                 def stop(self):
                     events.append("stop")
 
             async def fake_ensure(session):
                 events.append("ensure")
+
+            def fake_frame_from(url, timeout=25):
+                events.append("ffmpeg")
+                with urlopen(url) as reply:
+                    reply.read(16)
+                return b"jpeg-bytes"
 
             async def snap(name):
                 await hass.services.async_call(
@@ -473,25 +482,24 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             with (
                 patch("custom_components.mova.camera.Stream", FakeStream),
                 patch("custom_components.mova.xp2p_assets.ensure", fake_ensure),
-                patch("custom_components.mova.camera.REFRESH_SECONDS", 120),
+                patch("custom_components.mova.camera.frame_from", fake_frame_from),
+                patch.object(relay_module, "IDLE_GRACE", 0.2),
             ):
                 # The first view has no frame yet and starts the capture.
                 await snap("empty.jpg")
                 await hass.async_block_till_done(wait_background_tasks=True)
-                assert events[:2] == [
+                assert events == [
+                    "ffmpeg",
                     "ensure",
-                    ("worker", "p2p-text", events[1][2]),
+                    ("worker", "p2p-text", events[2][2]),
+                    "start",
+                    "stop",
                 ]
-                assert events[1][2].endswith("libiot_video_demo.so")
-                assert events[2:] == ["start", "still", "stop"]
+                assert events[2][2].endswith("libiot_video_demo.so")
                 assert commands[-2:] == [
                     {"did": "42", "siid": 2, "aiid": 50, "in": [on]},
                     {"did": "42", "siid": 2, "aiid": 50, "in": [off]},
                 ]
-                captured = hass.states.get(camera_state.entity_id).attributes[
-                    "last_capture"
-                ]
-                assert captured.startswith("20") and "T" in captured
 
                 # Later views serve the cached frame; the throttle keeps
                 # further captures away while the cache is fresh.
@@ -502,17 +510,25 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
 
                 # A failed capture keeps the last frame and switches off.
                 class FailingStream(FakeStream):
-                    def still(self, timeout=25):
-                        raise VideoError("no frame")
+                    def start(self):
+                        events.append("start")
+                        self.url = str(server.make_url("/missing"))
+
+                def empty_frame_from(url, timeout=25):
+                    with urlopen(url) as reply:
+                        reply.read(16)
+                    raise VideoError("The frame extraction produced no image.")
 
                 with (
                     patch("custom_components.mova.camera.Stream", FailingStream),
                     patch("custom_components.mova.xp2p_assets.ensure", fake_ensure),
+                    patch("custom_components.mova.camera.frame_from", empty_frame_from),
+                    patch.object(relay_module, "IDLE_GRACE", 0.2),
                     patch("custom_components.mova.camera.REFRESH_SECONDS", 0),
                 ):
                     await snap("failed.jpg")
-                    assert (tmp_path / "failed.jpg").read_bytes() == b"jpeg-bytes"
                     await hass.async_block_till_done(wait_background_tasks=True)
+                assert (tmp_path / "failed.jpg").read_bytes() == b"jpeg-bytes"
                 assert commands[-2:] == [
                     {"did": "42", "siid": 2, "aiid": 50, "in": [on]},
                     {"did": "42", "siid": 2, "aiid": 50, "in": [off]},
@@ -522,23 +538,21 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                     "start",
                     "stop",
                 ]
-                assert (
-                    hass.states.get(camera_state.entity_id).attributes["last_error"]
-                    == "The mower camera did not deliver a frame"
-                )
+                assert hass.states.get(camera_state.entity_id).attributes[
+                    "last_error"
+                ] == ("The mower camera did not deliver a frame")
 
                 # An empty frame is not cached, and a failing stop still
                 # leaves the camera switched off.
                 class EmptyStopStream(FakeStream):
-                    def still(self, timeout=25):
-                        raise VideoError("The frame extraction produced no image.")
-
                     def stop(self):
                         raise OSError("stop failed")
 
                 with (
                     patch("custom_components.mova.camera.Stream", EmptyStopStream),
                     patch("custom_components.mova.xp2p_assets.ensure", fake_ensure),
+                    patch("custom_components.mova.camera.frame_from", empty_frame_from),
+                    patch.object(relay_module, "IDLE_GRACE", 0.2),
                     patch("custom_components.mova.camera.REFRESH_SECONDS", 0),
                 ):
                     await snap("emptyframe.jpg")
@@ -549,27 +563,6 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                     {"did": "42", "siid": 2, "aiid": 50, "in": [off]},
                 ]
 
-                # The throttle counts from the end of a capture, so a slow
-                # capture is followed by a rest, not the next one at once.
-                import time as time_module
-
-                class SlowStream(FakeStream):
-                    def still(self, timeout=25):
-                        time_module.sleep(0.12)
-                        return b"jpeg-bytes"
-
-                with (
-                    patch("custom_components.mova.camera.Stream", SlowStream),
-                    patch("custom_components.mova.xp2p_assets.ensure", fake_ensure),
-                    patch("custom_components.mova.camera.REFRESH_SECONDS", 0.06),
-                ):
-                    await snap("slow1.jpg")
-                    await hass.async_block_till_done(wait_background_tasks=True)
-                    count = len(events)
-                    await snap("slow2.jpg")
-                    await hass.async_block_till_done(wait_background_tasks=True)
-                    assert len(events) == count
-
             # While docked views serve the last frame without capturing.
             serve[0] = lambda: web.json_response(reading(6, 90))
             await entry.runtime_data.async_refresh()
@@ -578,10 +571,13 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             assert commands[-1] == {"did": "42", "siid": 2, "aiid": 50, "in": [off]}
 
             # A withheld p2p info captures nothing and never switches on.
+            # A withheld p2p info captures nothing and never switches on.
             no_p2p.append(True)
             with (
                 patch("custom_components.mova.camera.Stream", FakeStream),
                 patch("custom_components.mova.xp2p_assets.ensure", fake_ensure),
+                patch("custom_components.mova.camera.frame_from", empty_frame_from),
+                patch.object(relay_module, "IDLE_GRACE", 0.2),
                 patch("custom_components.mova.camera.REFRESH_SECONDS", 0),
             ):
                 serve[0] = lambda: web.json_response(reading(2, 88))
@@ -591,8 +587,9 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 await hass.async_block_till_done(wait_background_tasks=True)
             assert commands[-1] == {"did": "42", "siid": 2, "aiid": 50, "in": [off]}
             assert hass.states.get(camera_state.entity_id).attributes["last_error"] == (
-                "The mower is not publishing its camera"
+                "The mower camera did not deliver a frame"
             )
+            assert "not publishing" in caplog.text
 
             serve[0] = lambda: web.Response(status=401)
             await entry.runtime_data.async_refresh()

@@ -106,6 +106,42 @@ def decode_url(payload):
     return text
 
 
+def frame_from(url, timeout=25):
+    """Grab one JPEG frame from an HTTP-FLV url."""
+    try:
+        frame = subprocess.check_output(
+            (
+                "ffmpeg",
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-i",
+                url,
+                "-an",
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "mjpeg",
+                "-q:v",
+                "2",
+                "-",
+            ),
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+        )
+    except (
+        subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
+        OSError,
+    ) as exc:
+        raise VideoError(f"The frame extraction failed: {exc}") from exc
+    if not frame:
+        raise VideoError("The frame extraction produced no image.")
+    return frame
+
+
 class Stream:
     """One live XP2P session: the worker process and its local FLV url."""
 
@@ -150,38 +186,7 @@ class Stream:
         """Grab one JPEG frame from the local FLV stream."""
         if not self.url:
             raise VideoError("The XP2P stream is not running.")
-        try:
-            frame = subprocess.check_output(
-                (
-                    "ffmpeg",
-                    "-nostdin",
-                    "-loglevel",
-                    "error",
-                    "-i",
-                    self.url,
-                    "-an",
-                    "-frames:v",
-                    "1",
-                    "-f",
-                    "image2pipe",
-                    "-vcodec",
-                    "mjpeg",
-                    "-q:v",
-                    "2",
-                    "-",
-                ),
-                stderr=subprocess.DEVNULL,
-                timeout=timeout,
-            )
-        except (
-            subprocess.CalledProcessError,
-            subprocess.TimeoutExpired,
-            OSError,
-        ) as exc:
-            raise VideoError(f"The frame extraction failed: {exc}") from exc
-        if not frame:
-            raise VideoError("The frame extraction produced no image.")
-        return frame
+        return frame_from(self.url, timeout=timeout)
 
     def stop(self):
         """Shut the worker down and remove its transient STUN file."""

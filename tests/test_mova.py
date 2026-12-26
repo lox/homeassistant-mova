@@ -372,9 +372,9 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 "button.lidax_ultra_2000_awd_mow_zone_3",
             }
 
-            # The camera entity captures in the background while the mower is
-            # out, serving every view from its cache inside the short image
-            # timeout Home Assistant allows.
+            # The camera entity captures on demand: a view starts a
+            # background capture and is served from the cache, because Home
+            # Assistant delivers camera images on a short timeout.
             from custom_components.mova.video import VideoError
 
             (camera_state,) = hass.states.async_all("camera")
@@ -413,13 +413,14 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             off = {"m": "a", "p": 0, "o": 400, "d": {"on": False}}
 
             serve[0] = lambda: web.json_response(reading(2, 90))
+            await entry.runtime_data.async_refresh()
             with (
                 patch("custom_components.mova.camera.Stream", FakeStream),
                 patch("custom_components.mova.xp2p_assets.ensure", fake_ensure),
                 patch("custom_components.mova.camera.REFRESH_SECONDS", 120),
             ):
-                # One capture while the mower is out; snapshots serve it.
-                await entry.runtime_data.async_refresh()
+                # The first view has no frame yet and starts the capture.
+                await snap("empty.jpg")
                 await hass.async_block_till_done(wait_background_tasks=True)
                 assert events[:2] == [
                     "ensure",
@@ -427,16 +428,16 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 ]
                 assert events[1][2].endswith("libiot_video_demo.so")
                 assert events[2:] == ["start", "still", "stop"]
-                await snap("cam.jpg")
-                assert (tmp_path / "cam.jpg").read_bytes() == b"jpeg-bytes"
                 assert commands[-2:] == [
                     {"did": "42", "siid": 2, "aiid": 50, "in": [on]},
                     {"did": "42", "siid": 2, "aiid": 50, "in": [off]},
                 ]
 
-                # A second refresh inside the interval captures nothing more.
-                await entry.runtime_data.async_refresh()
-                await hass.async_block_till_done(wait_background_tasks=True)
+                # Later views serve the cached frame; the throttle keeps
+                # further captures away while the cache is fresh.
+                await snap("cam.jpg")
+                assert (tmp_path / "cam.jpg").read_bytes() == b"jpeg-bytes"
+                await snap("cam2.jpg")
                 assert len(events) == 5
 
                 # A failed capture keeps the last frame and switches off.
@@ -449,9 +450,8 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                     patch("custom_components.mova.xp2p_assets.ensure", fake_ensure),
                     patch("custom_components.mova.camera.REFRESH_SECONDS", 0),
                 ):
-                    # A changed reading fires the coordinator listeners.
-                    serve[0] = lambda: web.json_response(reading(2, 89))
-                    await entry.runtime_data.async_refresh()
+                    await snap("failed.jpg")
+                    assert (tmp_path / "failed.jpg").read_bytes() == b"jpeg-bytes"
                     await hass.async_block_till_done(wait_background_tasks=True)
                 assert commands[-2:] == [
                     {"did": "42", "siid": 2, "aiid": 50, "in": [on]},
@@ -462,13 +462,14 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                     "start",
                     "stop",
                 ]
-                await snap("failed.jpg")
-                assert (tmp_path / "failed.jpg").read_bytes() == b"jpeg-bytes"
+                assert (
+                    hass.states.get(camera_state.entity_id).attributes["last_error"]
+                    == "The mower camera did not deliver a frame"
+                )
 
-            # While docked nothing runs and the last frame is served.
+            # While docked views serve the last frame without capturing.
             serve[0] = lambda: web.json_response(reading(6, 90))
             await entry.runtime_data.async_refresh()
-            await hass.async_block_till_done(wait_background_tasks=True)
             await snap("docked.jpg")
             assert (tmp_path / "docked.jpg").read_bytes() == b"jpeg-bytes"
             assert commands[-1] == {"did": "42", "siid": 2, "aiid": 50, "in": [off]}
@@ -482,6 +483,8 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             ):
                 serve[0] = lambda: web.json_response(reading(2, 88))
                 await entry.runtime_data.async_refresh()
+                await snap("nop2p.jpg")
+                assert (tmp_path / "nop2p.jpg").read_bytes() == b"jpeg-bytes"
                 await hass.async_block_till_done(wait_background_tasks=True)
             assert commands[-1] == {"did": "42", "siid": 2, "aiid": 50, "in": [off]}
 

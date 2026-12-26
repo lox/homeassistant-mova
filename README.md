@@ -43,9 +43,9 @@ Each saved map zone also gets a **Mow zone N** button, which starts mowing that 
 
 ## Snapshot the camera
 
-The **Camera** entity grabs one frame from the TrueGuard front camera on demand: the camera card's snapshot, the `camera.snapshot` service, or anything else that asks the entity for an image. The mower blocks its stream while it sits in the dock, so a docked mower serves the last captured frame instead, and a frame taken while it is out shows up from the next docked view. Snapshots switch the camera on, pull one frame over the vendor's cloud peer-to-peer stream, and switch it off again.
+The **Camera** entity serves frames from the TrueGuard front camera. Home Assistant delivers camera images on a timeout far shorter than one capture takes, so a view starts a capture in the background and is served from the cache: the first view of a mowing session shows no frame yet, and the next view a minute or two later shows the captured one. Each capture provisions the vendor's TX video credentials, switches the camera on (app task 400), starts the pinned XP2P host worker, pulls one JPEG from the local FLV with ffmpeg, and switches the camera off. Captures are throttled to one every two minutes per view demand, the `last_error` attribute names the latest failure, and a docked mower keeps serving its last captured frame, since the mower blocks its stream in the dock.
 
-The peer-to-peer worker and its Android runtime are vendored with the integration (Apache-2.0 AOSP builds plus an MIT worker). The Tencent XP2P SDK and, on x86_64 hosts, qemu-user-static are downloaded once from their publishers with fixed SHA-256 checks. Supported hosts are aarch64, like Home Assistant Green, and x86_64.
+The MIT worker and its Apache-2.0 AOSP runtime are vendored with the integration. The Tencent XP2P SDK and, on x86_64 hosts, qemu-user-static are downloaded once from their publishers with fixed SHA-256 checks. Supported hosts are aarch64, like Home Assistant Green, and x86_64.
 
 The device also reports mapped area, zone, path and exclusion counts, Wi-Fi and cellular signal, lifetime area mown, mowing time and session count. Blade, brush and maintenance counters show minutes used since reset. Rain protection and delay describe the configured settings, not current rainfall or a countdown.
 

@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import time
+from datetime import UTC, datetime
 
 from aiohttp import ClientError
 from homeassistant.components.camera import Camera
@@ -18,8 +19,8 @@ _LOGGER = logging.getLogger(__name__)
 DOCKED = (6, 13)
 
 # Home Assistant serves camera images on a timeout far shorter than one
-# capture takes, so captures run in the background while the mower is away
-# from its dock and every view is served from the cache.
+# capture takes, so a view only starts a capture and is served from the
+# cache; the next view sees the newer frame.
 REFRESH_SECONDS = 120
 
 # Everything a capture can raise that users should see as one clear error.
@@ -38,23 +39,27 @@ class MowerCamera(MovaEntity, Camera):
         Camera.__init__(self)
         self._last_image = None
         self._last_capture = 0.0
+        self._last_error = None
         self._lock = asyncio.Lock()
 
     @property
     def extra_state_attributes(self):
-        return {"refresh": f"{REFRESH_SECONDS}s while the mower is out"}
+        return {
+            "last_capture": (
+                datetime.fromtimestamp(self._last_capture, tz=UTC).isoformat()
+                if self._last_capture
+                else None
+            ),
+            "last_error": self._last_error,
+        }
 
     async def async_camera_image(self, width=None, height=None):
-        # A view may want a fresher frame than the schedule has delivered.
+        # A view starts a capture when the mower can stream and the cached
+        # frame went stale, and is served from the cache.
         self._kick_capture()
         return self._last_image
 
-    def _handle_coordinator_update(self):
-        self._kick_capture()
-        super()._handle_coordinator_update()
-
     def _kick_capture(self):
-        """Schedule a capture when the mower can stream and the cache is stale."""
         if self.coordinator.data.get("activity") in DOCKED:
             return
         if self._lock.locked() or time.monotonic() - self._last_capture < (
@@ -73,13 +78,17 @@ class MowerCamera(MovaEntity, Camera):
             try:
                 image = await self._grab()
             except HomeAssistantError as exc:
+                self._last_error = str(exc)
                 _LOGGER.warning("Camera capture failed: %s", exc)
+                self.async_write_ha_state()
                 return
             if image is not None:
                 self._last_image = image
+                self._last_error = None
                 self.async_write_ha_state()
 
     async def _grab(self):
+        """Capture one frame, leaving the camera off whatever happens."""
         client = self.coordinator.client
         did = self.coordinator.did
         try:

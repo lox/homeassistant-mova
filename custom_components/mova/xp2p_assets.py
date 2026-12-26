@@ -146,30 +146,37 @@ def _install_qemu(archive: bytes) -> None:
     _write(QEMU, data)
 
 
+def _runtime_state() -> tuple[list[str], bool, bool]:
+    """Check every file off the event loop: (broken, tencent_ok, qemu_ok)."""
+    if _broken(WORKER):
+        _install_worker()
+    broken = [name for name in PINS if _broken(name)]
+    tencent_ok = _file_hash(ROOT / TENCENT_LIB) == TENCENT_LIB_SHA256
+    qemu_ok = _file_hash(ROOT / QEMU) == QEMU_BINARY_SHA256
+    return broken, tencent_ok, qemu_ok
+
+
 async def ensure(session) -> None:
     """Verify the runtime, installing the licensed parts once when needed."""
     host = machine()
     if host not in ("aarch64", "x86_64"):
         raise VideoAssetsError(f"Unsupported host for camera video: {host}")
     loop = asyncio.get_running_loop()
-    if _broken(WORKER):
-        await loop.run_in_executor(None, _install_worker)
-    broken = [name for name in PINS if _broken(name)]
+    broken, tencent_ok, qemu_ok = await loop.run_in_executor(None, _runtime_state)
     if broken:
         raise VideoAssetsError(
             "Vendored XP2P runtime files failed verification: "
             + ", ".join(sorted(broken))
         )
-    if _file_hash(ROOT / TENCENT_LIB) != TENCENT_LIB_SHA256:
+    if not tencent_ok:
         archive = await _fetch(session, TENCENT_AAR_URL)
         await loop.run_in_executor(None, _install_tencent, archive)
-        if _file_hash(ROOT / TENCENT_LIB) != TENCENT_LIB_SHA256:
-            raise VideoAssetsError("The Tencent XP2P library failed verification.")
-    if host == "x86_64" and _file_hash(ROOT / QEMU) != QEMU_BINARY_SHA256:
+    if host == "x86_64" and not qemu_ok:
         archive = await _fetch(session, QEMU_URL)
         await loop.run_in_executor(None, _install_qemu, archive)
-        if _file_hash(ROOT / QEMU) != QEMU_BINARY_SHA256:
-            raise VideoAssetsError("The qemu binary failed verification.")
+    broken, tencent_ok, qemu_ok = await loop.run_in_executor(None, _runtime_state)
+    if broken or not tencent_ok or (host == "x86_64" and not qemu_ok):
+        raise VideoAssetsError("The XP2P runtime failed verification after install.")
 
 
 def command() -> tuple[tuple[str, ...], dict[str, str]]:

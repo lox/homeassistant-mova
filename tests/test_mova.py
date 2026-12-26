@@ -587,9 +587,9 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 await hass.async_block_till_done(wait_background_tasks=True)
             assert commands[-1] == {"did": "42", "siid": 2, "aiid": 50, "in": [off]}
             assert hass.states.get(camera_state.entity_id).attributes["last_error"] == (
-                "The mower camera did not deliver a frame"
+                "The mower camera did not deliver a frame: "
+                "The mower is not publishing its camera"
             )
-            assert "not publishing" in caplog.text
 
             serve[0] = lambda: web.Response(status=401)
             await entry.runtime_data.async_refresh()

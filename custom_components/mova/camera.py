@@ -12,7 +12,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from . import MovaEntity, xp2p_assets
 from . import relay as relay_module
 from .cloud import CloudError, Rejected
-from .relay import Relay
+from .relay import Relay, RelayError
 from .video import START_TIMEOUT, Stream, VideoError, frame_from
 
 _LOGGER = logging.getLogger(__name__)
@@ -114,7 +114,10 @@ class MowerCamera(MovaEntity, Camera):
 
     async def _grab(self):
         """Capture one frame through the relay, which owns the camera."""
-        url = await self._ensure_relay().url()
+        try:
+            url = await self._ensure_relay().url()
+        except RelayError as exc:
+            raise HomeAssistantError("The mower camera relay did not start") from exc
         try:
             # The first frame of a cold stream waits for the worker, so
             # ffmpeg must outlive the worker's own startup budget.
@@ -123,8 +126,11 @@ class MowerCamera(MovaEntity, Camera):
                 timeout=START_TIMEOUT + 55,
             )
         except CAPTURE_ERRORS as exc:
+            cause = self._relay.last_error if self._relay else None
             raise HomeAssistantError(
-                "The mower camera did not deliver a frame"
+                f"The mower camera did not deliver a frame: {cause}"
+                if cause
+                else "The mower camera did not deliver a frame"
             ) from exc
 
     def _ensure_relay(self) -> Relay:

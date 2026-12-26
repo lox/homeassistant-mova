@@ -39,7 +39,7 @@ Green shows mowing zones, red marks no-go areas and orange lines connect zones. 
 
 The mower entity supports the standard lawn mower services `start_mowing`, `pause` and `dock`, which also appear as buttons in the entity's dialog and on the card. Starting a paused mower resumes its task where it stopped. Docking first stops any running task, waits for the mower to settle, then sends it home. Commands await the mower's own acknowledgement and fail the service call when the mower does not confirm.
 
-Each saved map zone also gets a **Mow zone N** button, which starts mowing that zone only. The buttons come from the zone ids in the saved map, so they appear after the first successful map read. Zone ids are the map's zone numbering, matching the app.
+Each saved map zone also gets a **Mow zone N** button, which starts mowing that zone only. The buttons come from the zone ids in the saved map: they appear once the map first reads, and new zones gain buttons as the map grows. Zone ids are the map's zone numbering, matching the app.
 
 The device also reports mapped area, zone, path and exclusion counts, Wi-Fi and cellular signal, lifetime area mown, mowing time and session count. Blade, brush and maintenance counters show minutes used since reset. Rain protection and delay describe the configured settings, not current rainfall or a countdown.
 

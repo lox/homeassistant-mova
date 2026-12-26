@@ -115,21 +115,13 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             # Ordinary service-5 actions answer with the mower's envelope.
             commands.append(params)
             code = reject.pop(0) if reject else 0
+            out = (
+                []
+                if code is None
+                else [{"code": code, "value": {"m": "r", "q": 1, "r": code}}]
+            )
             return web.json_response(
-                {
-                    "code": 0,
-                    "data": {
-                        "result": {
-                            "code": 0,
-                            "out": [
-                                {
-                                    "code": code,
-                                    "value": {"m": "r", "q": 1, "r": code},
-                                }
-                            ],
-                        }
-                    },
-                }
+                {"code": 0, "data": {"result": {"code": 0, "out": out}}}
             )
         reads.append(call)
         return serve[0]()
@@ -326,6 +318,25 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             with pytest.raises(HomeAssistantError):
                 await call("lawn_mower", "pause", mower.entity_id)
             assert commands[-1] == {"did": "42", "siid": 5, "aiid": 4, "in": []}
+            # An empty acknowledgement is not an acknowledgement either.
+            reject.append(None)
+            with pytest.raises(HomeAssistantError):
+                await call("lawn_mower", "pause", mower.entity_id)
+            # Zone buttons join when a map that failed at setup reads again,
+            # and an odd index loses only its button, not the whole map.
+            record = lawn["mowingAreas"]["value"][0][1]
+            grown = {
+                **lawn,
+                "mowingAreas": {"value": [[0, record], [2, record], [3, record]]},
+            }
+            batch["MAP.0"] = json.dumps([json.dumps(grown)])
+            await entry.runtime_data.async_refresh()
+            await hass.async_block_till_done()
+            assert {b.entity_id for b in hass.states.async_all("button")} == {
+                "button.lidax_ultra_2000_awd_mow_zone_1",
+                "button.lidax_ultra_2000_awd_mow_zone_2",
+                "button.lidax_ultra_2000_awd_mow_zone_3",
+            }
             serve[0] = lambda: web.Response(status=401)
             await entry.runtime_data.async_refresh()
             await hass.async_block_till_done()

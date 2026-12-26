@@ -8,8 +8,19 @@ from .cloud import ZONE_TASK, CloudError, Rejected
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    zones = entry.runtime_data.data.get("zone_ids") or []
-    async_add_entities(Zone(entry, zone_id) for zone_id in zones)
+    coordinator = entry.runtime_data
+    added = set()
+
+    def add_zones():
+        # The map read can fail while the mower still reports, so zones join
+        # whenever the saved map first reads, or grows one.
+        for zone_id in coordinator.data.get("zone_ids") or []:
+            if zone_id not in added:
+                added.add(zone_id)
+                async_add_entities([Zone(entry, zone_id)])
+
+    entry.async_on_unload(coordinator.async_add_listener(add_zones))
+    add_zones()
 
 
 class Zone(MovaEntity, ButtonEntity):

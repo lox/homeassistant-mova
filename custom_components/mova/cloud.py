@@ -283,6 +283,7 @@ class Cloud:
             isinstance(result, dict)
             and result.get("code") == 0
             and isinstance(result.get("out"), list)
+            and result["out"]
             and all(
                 isinstance(entry, dict)
                 and entry.get("code") == 0

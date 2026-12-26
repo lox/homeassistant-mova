@@ -43,10 +43,9 @@ def render_map(batch):
                 ) not in (0, 1):
                     raise ValueError
                 paths.append(points)
-                if key == "mowingAreas":
+                if key == "mowingAreas" and type(index) is int and 0 < index < 100:
                     # The saved map indexes zones from one; the app mows these.
-                    if type(index) is not int or not 0 < index < 100:
-                        raise ValueError
+                    # Odd indices only lose their button, not the whole map.
                     zone_ids.add(index)
             groups.append(paths)
         zones, exclusions, links = groups

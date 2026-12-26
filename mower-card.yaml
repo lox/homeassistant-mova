@@ -1,5 +1,10 @@
 type: vertical-stack
 cards:
+  - type: picture-entity
+    entity: camera.lidax_ultra_2000_awd_camera
+    camera_view: live
+    name: Mower camera
+    show_state: false
   - type: conditional
     conditions:
       - condition: state

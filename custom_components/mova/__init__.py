@@ -24,6 +24,7 @@ PLATFORMS = [
     Platform.BINARY_SENSOR,
     Platform.IMAGE,
     Platform.BUTTON,
+    Platform.CAMERA,
 ]
 
 

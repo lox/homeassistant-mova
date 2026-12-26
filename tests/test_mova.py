@@ -21,6 +21,7 @@ MOWER = {
     "model": "mova.mower.g2584a",
     "did": "42",
     "bindDomain": "10000.example.invalid",
+    "masterUid": "u7",
 }
 ACCOUNT = {"email": "test+au@example.invalid", "password": "fixture-only"}
 
@@ -94,6 +95,29 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
         if request.path == "/dreame-user-iot/iotuserdata/getDeviceData":
             assert (await request.json())["did"] == "42"
             return web.json_response({"code": 0, "data": batch})
+        if request.path.startswith("/dreame-third-video/tx/"):
+            payloads = {
+                "accesstoken": {"token": "tx-token", "expireAt": 99, "userId": "u1"},
+                "getIdentity": {
+                    "deviceId": "ch1",
+                    "deviceName": "dn1",
+                    "productId": "p1",
+                    "secretId": "sid",
+                    "secretKey": "skey",
+                },
+                "getP2PInfo": {"p2pInfo": "p2p-text"},
+            }
+            kind = request.path.rsplit("/", 1)[-1]
+            call = await request.json()
+            assert call["os"] == 1
+            if kind in ("getIdentity", "getP2PInfo"):
+                assert call["did"] == "42"
+                assert call["accesstoken"] == call["accessToken"] == "tx-token"
+            if kind == "getIdentity":
+                assert call["uid"] == "u7" and call["model"] == "mova.mower.g2584a"
+            return web.json_response(
+                {"code": 0, "success": True, "data": {"data": payloads[kind]}}
+            )
         assert request.path == READ
         call = await request.json()
         data = call["data"]
@@ -133,6 +157,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
     hass = core.HomeAssistant(str(tmp_path))
     loader.async_setup(hass)
     hass.config.skip_pip = True
+    hass.config.allowlist_external_dirs = {str(tmp_path)}
     try:
         hass.config_entries = config_entries.ConfigEntries(hass, {})
         await loader.async_get_custom_components(hass)
@@ -342,6 +367,85 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 "button.lidax_ultra_2000_awd_mow_zone_2",
                 "button.lidax_ultra_2000_awd_mow_zone_3",
             }
+
+            # The camera entity snapshots through a live XP2P worker session.
+            from custom_components.mova.video import VideoError
+
+            serve[0] = lambda: web.json_response(reading(2, 90))
+            await entry.runtime_data.async_refresh()
+            (camera_state,) = hass.states.async_all("camera")
+            assert camera_state.entity_id == "camera.lidax_ultra_2000_awd_camera"
+            events = []
+
+            class FakeStream:
+                def __init__(self, command, env, credentials, library):
+                    events.append(("worker", credentials["p2p_info"], str(library)))
+
+                def start(self):
+                    events.append("start")
+
+                def still(self, timeout=25):
+                    events.append("still")
+                    return b"jpeg-bytes"
+
+                def stop(self):
+                    events.append("stop")
+
+            async def fake_ensure(session):
+                events.append("ensure")
+
+            async def snap(name):
+                await hass.services.async_call(
+                    "camera",
+                    "snapshot",
+                    {
+                        "entity_id": camera_state.entity_id,
+                        "filename": str(tmp_path / name),
+                    },
+                    blocking=True,
+                )
+
+            with (
+                patch("custom_components.mova.camera.Stream", FakeStream),
+                patch("custom_components.mova.xp2p_assets.ensure", fake_ensure),
+            ):
+                await snap("cam.jpg")
+            assert (tmp_path / "cam.jpg").read_bytes() == b"jpeg-bytes"
+            on = {"m": "a", "p": 0, "o": 400, "d": {"on": True}}
+            off = {"m": "a", "p": 0, "o": 400, "d": {"on": False}}
+            assert commands[-2:] == [
+                {"did": "42", "siid": 2, "aiid": 50, "in": [on]},
+                {"did": "42", "siid": 2, "aiid": 50, "in": [off]},
+            ]
+            assert events[:2] == ["ensure", ("worker", "p2p-text", events[1][2])]
+            assert events[1][2].endswith("libiot_video_demo.so")
+            assert events[2:] == ["start", "still", "stop"]
+
+            # A failed frame still switches the camera off and fails loudly.
+            class FailingStream(FakeStream):
+                def still(self, timeout=25):
+                    raise VideoError("no frame")
+
+            with (
+                patch("custom_components.mova.camera.Stream", FailingStream),
+                patch("custom_components.mova.xp2p_assets.ensure", fake_ensure),
+                pytest.raises(HomeAssistantError),
+            ):
+                await snap("failed.jpg")
+            assert commands[-1] == {"did": "42", "siid": 2, "aiid": 50, "in": [off]}
+            assert events[-3:] == [
+                ("worker", "p2p-text", events[-3][2]),
+                "start",
+                "stop",
+            ]
+
+            # While docked the entity serves the last still without commands.
+            serve[0] = lambda: web.json_response(reading(6, 90))
+            await entry.runtime_data.async_refresh()
+            await snap("docked.jpg")
+            assert (tmp_path / "docked.jpg").read_bytes() == b"jpeg-bytes"
+            assert commands[-1] == {"did": "42", "siid": 2, "aiid": 50, "in": [off]}
+
             serve[0] = lambda: web.Response(status=401)
             await entry.runtime_data.async_refresh()
             await hass.async_block_till_done()

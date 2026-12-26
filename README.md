@@ -2,7 +2,7 @@
 
 An unofficial Home Assistant integration for MOVA robotic lawn mowers, starting with the LiDAX Ultra 2000 AWD.
 
-The [Home Assistant component](custom_components/mova) shows the lawn map, saved track, mowing totals and maintenance counters, and controls the mower: start, pause, dock, resume a paused task and mow one saved zone. It refreshes every five minutes. It supports one LiDAX Ultra 2000 AWD on an Australian MOVAhome account using the Singapore server.
+The [Home Assistant component](custom_components/mova) shows the lawn map, saved track, mowing totals and maintenance counters, controls the mower: start, pause, dock, resume a paused task and mow one saved zone, and snapshots the TrueGuard front camera. It refreshes every five minutes. It supports one LiDAX Ultra 2000 AWD on an Australian MOVAhome account using the Singapore server.
 
 Use the [standalone checker](tools/status) to verify sign-in and battery status before installing. The component's cloud client and map renderer have read a real mower. We tested the entities and dashboard with Home Assistant Core 2026.12.2.
 
@@ -40,6 +40,12 @@ Green shows mowing zones, red marks no-go areas and orange lines connect zones. 
 The mower entity supports the standard lawn mower services `start_mowing`, `pause` and `dock`, which also appear as buttons in the entity's dialog and on the card. Starting a paused mower resumes its task where it stopped. Docking first stops any running task, waits for the mower to settle, then sends it home. Commands await the mower's own acknowledgement and fail the service call when the mower does not confirm.
 
 Each saved map zone also gets a **Mow zone N** button, which starts mowing that zone only. The buttons come from the zone ids in the saved map: they appear once the map first reads, and new zones gain buttons as the map grows. Zone ids are the map's zone numbering, matching the app.
+
+## Snapshot the camera
+
+The **Camera** entity grabs one frame from the TrueGuard front camera on demand: the camera card's snapshot, the `camera.snapshot` service, or anything else that asks the entity for an image. The mower blocks its stream while it sits in the dock, so a docked mower serves the last captured frame instead, and a frame taken while it is out shows up from the next docked view. Snapshots switch the camera on, pull one frame over the vendor's cloud peer-to-peer stream, and switch it off again.
+
+The peer-to-peer worker and its Android runtime are vendored with the integration (Apache-2.0 AOSP builds plus an MIT worker). The Tencent XP2P SDK and, on x86_64 hosts, qemu-user-static are downloaded once from their publishers with fixed SHA-256 checks. Supported hosts are aarch64, like Home Assistant Green, and x86_64.
 
 The device also reports mapped area, zone, path and exclusion counts, Wi-Fi and cellular signal, lifetime area mown, mowing time and session count. Blade, brush and maintenance counters show minutes used since reset. Rain protection and delay describe the configured settings, not current rainfall or a countdown.
 

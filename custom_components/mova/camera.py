@@ -8,7 +8,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from . import MovaEntity, xp2p_assets
 from .cloud import CloudError, Rejected
-from .video import Stream, VideoError
+from .video import START_TIMEOUT, Stream, VideoError
 
 DOCKED = (6, 13)
 
@@ -61,7 +61,9 @@ class MowerCamera(MovaEntity, Camera):
                 )
                 # Timeouts drop the await while stop() kills the worker,
                 # which releases the blocked pipe reads inside the thread.
-                await asyncio.wait_for(asyncio.to_thread(stream.start), timeout=45)
+                await asyncio.wait_for(
+                    asyncio.to_thread(stream.start), timeout=START_TIMEOUT + 15
+                )
                 image = await asyncio.wait_for(
                     asyncio.to_thread(stream.still), timeout=40
                 )

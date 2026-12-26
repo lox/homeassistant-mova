@@ -17,7 +17,9 @@ STATUS_COMMAND = (
 LIVE_COMMAND = "action=live"
 # Defaults the app falls back to without a Tencent device config.
 DEFAULT_STUN = "43.158.113.38:20002"
-START_TIMEOUT = 30.0
+# The worker retries its connection under its own budget; emulation on
+# x86_64 makes startup much slower than the Green's native aarch64.
+START_TIMEOUT = 300.0
 
 
 class VideoError(RuntimeError):
@@ -125,7 +127,6 @@ class Stream:
                 self._command,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
                 env=self._env,
             )
             self._process.stdin.write(request)

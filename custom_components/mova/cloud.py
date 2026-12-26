@@ -25,6 +25,9 @@ ACTIONS = {"start": (5, 1), "stop": (5, 2), "dock": (5, 3), "pause": (5, 4)}
 RESUME_TASK = 5
 ZONE_TASK = 102
 
+# Control.switchVideo, the app's camera on/off.
+CAMERA_TASK = 400
+
 
 class CloudError(Exception):
     """MOVA is unreachable or returned an unusable response."""
@@ -42,6 +45,25 @@ def load_headers():
     return json.loads(Path(__file__).with_name("client_headers.json").read_text())
 
 
+def _find_text(value, keys):
+    """Depth-first search for the first non-empty text under any listed key."""
+    if isinstance(value, dict):
+        for key in keys:
+            found = value.get(key)
+            if isinstance(found, str) and found.strip():
+                return found
+        for child in value.values():
+            found = _find_text(child, keys)
+            if found:
+                return found
+    elif isinstance(value, list):
+        for child in value:
+            found = _find_text(child, keys)
+            if found:
+                return found
+    return None
+
+
 class Cloud:
     def __init__(
         self, session: ClientSession, headers: dict, email: str, password: str
@@ -52,6 +74,7 @@ class Cloud:
         self.password = password
         self.expires = 0
         self.shard = None
+        self.uid = None
         self._request_id = int(time.time() * 1000) % 10000
         # Commands and the poller share this client; rediscovery runs once.
         self._route_lock = asyncio.Lock()
@@ -146,6 +169,9 @@ class Cloud:
         except (KeyError, AttributeError, TypeError):
             raise CloudError("unexpected device list format") from None
         self.shard = shard if re.fullmatch(r"[0-9]+", shard) else "20000"
+        uid = device.get("masterUid")
+        # The TX video identity call wants the owning account's user id.
+        self.uid = str(uid) if isinstance(uid, str) and uid.strip() else None
         return str(device["did"])
 
     async def _rpc(self, did, method, params):
@@ -323,6 +349,71 @@ class Cloud:
             reply = first if isinstance(first, dict) else {}
         if not self._acked(reply):
             raise CloudError
+
+    async def camera(self, did, on):
+        """Switch the TrueGuard camera on or off."""
+        await self.task(did, CAMERA_TASK, {"on": bool(on)})
+
+    def _tx_payload(self, reply):
+        # TX video replies nest the real payload: {"code":0,"data":{"data":...}}.
+        if not isinstance(reply, dict) or reply.get("code") != 0:
+            raise CloudError
+        data = reply.get("data")
+        if not isinstance(data, dict):
+            raise CloudError
+        inner = data.get("data")
+        return inner if isinstance(inner, dict) else data
+
+    async def video_credentials(self, did):
+        """Read the app's TX video provisioning for the mower camera.
+
+        Returns the identity fields plus the p2p info string, which the
+        mower only publishes while it can stream (not docked).
+        """
+        await self._route(did)
+        access = self._tx_payload(
+            await self._post("/dreame-third-video/tx/user/accesstoken", json={"os": 1})
+        )
+        token = _find_text(access, ("accessToken", "accesstoken", "token"))
+        if not token:
+            raise CloudError
+        identity = self._tx_payload(
+            await self._post(
+                "/dreame-third-video/tx/mgr/dev/getIdentity",
+                json={
+                    "did": did,
+                    "os": 1,
+                    "accesstoken": token,
+                    "accessToken": token,
+                    "uid": self.uid,
+                    "model": MODEL,
+                },
+            )
+        )
+        p2p = self._tx_payload(
+            await self._post(
+                "/dreame-third-video/tx/dev/getP2PInfo",
+                json={
+                    "did": did,
+                    "os": 1,
+                    "accesstoken": token,
+                    "accessToken": token,
+                },
+            )
+        )
+        result = {
+            "channel_id": _find_text(identity, ("channelId", "deviceId")),
+            "product_id": _find_text(identity, ("productId",)),
+            "device_name": _find_text(identity, ("deviceName",)),
+            "secret_id": _find_text(identity, ("secretId",)),
+            "secret_key": _find_text(identity, ("secretKey",)),
+            "p2p_info": _find_text(
+                p2p, ("p2pInfo", "xp2pInfo", "initStringApp", "apiLicense")
+            ),
+        }
+        if not all(result[key] for key in ("channel_id", "product_id", "device_name")):
+            raise CloudError
+        return result
 
     async def map_data(self, did):
         reply = await self._post(

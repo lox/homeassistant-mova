@@ -11,7 +11,7 @@ import asyncio
 import logging
 import secrets
 
-from aiohttp import ClientSession, ClientTimeout, web
+from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
 FLV_HEADER_START = b"FLV"
 IDLE_GRACE = 15.0
@@ -97,6 +97,8 @@ class Relay:
                 if chunk is None:
                     break
                 await response.write(chunk)
+        except (OSError, ClientError):
+            pass  # A view closing ends its response; that is not an error.
         finally:
             self._subscribers.discard(queue)
             if not self._subscribers and self._idle_task is None:

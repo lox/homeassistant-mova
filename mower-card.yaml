@@ -32,3 +32,14 @@ cards:
       - entity: sensor.lidax_ultra_2000_awd_mowing_sessions
         name: Sessions
         icon: mdi:counter
+  - type: entities
+    title: Controls
+    entities:
+      - entity: button.lidax_ultra_2000_awd_mow_zone_1
+        name: Mow zone 1
+      - entity: button.lidax_ultra_2000_awd_mow_zone_2
+        name: Mow zone 2
+      - entity: button.lidax_ultra_2000_awd_mow_zone_3
+        name: Mow zone 3
+      - entity: button.lidax_ultra_2000_awd_mow_zone_4
+        name: Mow zone 4

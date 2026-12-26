@@ -1,4 +1,4 @@
-"""Exercise Core's config flow and state machine without a live account."""
+"""Exercise Core's config flow, state machine and commands without a live account."""
 
 import json
 from io import BytesIO
@@ -9,6 +9,8 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from homeassistant import auth, bootstrap, config_entries, core, loader
 from homeassistant.components.image import async_get_image
+from homeassistant.components.lawn_mower import LawnMowerEntityFeature
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
 from PIL import Image
 
@@ -42,7 +44,8 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
     logins = []
     reads = []
     total = "1"
-    response = web.json_response(reading(13, 100))
+    # Each request needs a fresh web.Response; aiohttp responses are one-use.
+    serve = [lambda: web.json_response(reading(13, 100))]
     lawn = {
         "totalArea": 100,
         "mowingAreas": {
@@ -70,6 +73,8 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
         "CFG": {"CMS": [34, 56, 78], "WRP": [1, 8, 1]},
     }
     getters = []
+    commands = []
+    reject = []
 
     async def handle(request):
         if request.path == LOGIN:
@@ -91,14 +96,43 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             return web.json_response({"code": 0, "data": batch})
         assert request.path == READ
         call = await request.json()
-        if call["data"]["method"] == "action":
-            params = call["data"]["params"]
-            kind = params["in"][0]["t"]
-            getters.append(params)
-            item = {"r": 0, "t": kind, "d": extras.get(kind)}
-            return web.json_response({"code": 0, "data": {"result": {"out": [item]}}})
+        data = call["data"]
+        if data["method"] == "action":
+            params = data["params"]
+            if params.get("siid") == 2:
+                first = params["in"][0]
+                if first.get("m") == "g":
+                    getters.append(params)
+                    item = {"r": 0, "t": first["t"], "d": extras.get(first["t"])}
+                    return web.json_response(
+                        {"code": 0, "data": {"result": {"out": [item]}}}
+                    )
+                # App task controls reply like reads, without the payload.
+                commands.append(params)
+                return web.json_response(
+                    {"code": 0, "data": {"result": {"out": [{"r": 0}]}}}
+                )
+            # Ordinary service-5 actions answer with the mower's envelope.
+            commands.append(params)
+            code = reject.pop(0) if reject else 0
+            return web.json_response(
+                {
+                    "code": 0,
+                    "data": {
+                        "result": {
+                            "code": 0,
+                            "out": [
+                                {
+                                    "code": code,
+                                    "value": {"m": "r", "q": 1, "r": code},
+                                }
+                            ],
+                        }
+                    },
+                }
+            )
         reads.append(call)
-        return response
+        return serve[0]()
 
     app = web.Application()
     app.router.add_post("/{path:.*}", handle)
@@ -184,7 +218,13 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             assert sensors[prefix + "mowing_zones"] == "1"
             assert sensors[prefix + "no_go_areas"] == "0"
             assert float(sensors[prefix + "mapped_area"]) == 100
-            assert mower.attributes["supported_features"] == 0
+            assert mower.attributes["supported_features"] == (
+                LawnMowerEntityFeature.START_MOWING
+                | LawnMowerEntityFeature.PAUSE
+                | LawnMowerEntityFeature.DOCK
+            )
+            (button,) = hass.states.async_all("button")
+            assert button.entity_id == "button.lidax_ultra_2000_awd_mow_zone_1"
             assert battery.attributes["unit_of_measurement"] == "%"
 
             def check(activity, percent):
@@ -197,12 +237,13 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             check("docked", "100")
             batch.pop("M_PATH.0")
             extras["CFG"] = {"WRP": [0, 0]}
-            for response, activity, percent in [
-                (web.json_response(reading(1, 73)), "mowing", "73"),
-                (web.json_response(reading(5, 73, -1)), "returning", "unknown"),
-                (web.Response(status=503), "unavailable", "unavailable"),
-                (web.json_response(reading(6, 0)), "docked", "0"),
+            for fresh, activity, percent in [
+                (lambda: web.json_response(reading(1, 73)), "mowing", "73"),
+                (lambda: web.json_response(reading(5, 73, -1)), "returning", "unknown"),
+                (lambda: web.Response(status=503), "unavailable", "unavailable"),
+                (lambda: web.json_response(reading(6, 0)), "docked", "0"),
             ]:
+                serve[0] = fresh
                 await entry.runtime_data.async_refresh()
                 check(activity, percent)
                 if activity == "mowing":
@@ -238,13 +279,48 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 ]
                 * 4
             )
-            response = web.Response(status=401)
+
+            # Commands: start from docked, resume a paused task, pause, dock.
+            async def call(domain, service, entity_id):
+                await hass.services.async_call(
+                    domain, service, {"entity_id": entity_id}, blocking=True
+                )
+                await hass.async_block_till_done()
+
+            await call("lawn_mower", "start_mowing", mower.entity_id)
+            serve[0] = lambda: web.json_response(reading(3, 51))
+            await entry.runtime_data.async_refresh()
+            await call("lawn_mower", "start_mowing", mower.entity_id)
+            serve[0] = lambda: web.json_response(reading(1, 73))
+            await entry.runtime_data.async_refresh()
+            await call("lawn_mower", "pause", mower.entity_id)
+            await call("lawn_mower", "dock", mower.entity_id)
+            await call("button", "press", button.entity_id)
+            assert commands == [
+                {"did": "42", "siid": 5, "aiid": 1, "in": []},
+                {"did": "42", "siid": 2, "aiid": 50, "in": [{"m": "a", "p": 0, "o": 5}]},
+                {"did": "42", "siid": 5, "aiid": 4, "in": []},
+                {"did": "42", "siid": 5, "aiid": 2, "in": []},
+                {"did": "42", "siid": 5, "aiid": 3, "in": []},
+                {
+                    "did": "42",
+                    "siid": 2,
+                    "aiid": 50,
+                    "in": [{"m": "a", "p": 0, "o": 102, "d": {"region": [1]}}],
+                },
+            ]
+            # A command the mower rejects fails the service call, not silently.
+            reject.append(1)
+            with pytest.raises(HomeAssistantError):
+                await call("lawn_mower", "pause", mower.entity_id)
+            assert commands[-1] == {"did": "42", "siid": 5, "aiid": 4, "in": []}
+            serve[0] = lambda: web.Response(status=401)
             await entry.runtime_data.async_refresh()
             await hass.async_block_till_done()
             assert len(logins) == 5
             (reauth,) = flow.async_progress_by_handler("mova")
             assert reauth["context"]["source"] == "reauth"
-            response = web.json_response(reading(3, 51))
+            serve[0] = lambda: web.json_response(reading(3, 51))
             result = await flow.async_configure(reauth["flow_id"], ACCOUNT)
             assert result["reason"] == "reauth_successful"
             await hass.async_block_till_done()

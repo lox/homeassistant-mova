@@ -1,8 +1,14 @@
-"""Mower activity without remote controls."""
+"""Mower activity with start, pause and dock control."""
 
-from homeassistant.components.lawn_mower import LawnMowerActivity, LawnMowerEntity
+from homeassistant.components.lawn_mower import (
+    LawnMowerActivity,
+    LawnMowerEntity,
+    LawnMowerEntityFeature,
+)
+from homeassistant.exceptions import HomeAssistantError
 
 from . import MovaEntity
+from .cloud import RESUME_TASK, CloudError, Rejected
 
 ACTIVITIES = {
     1: LawnMowerActivity.MOWING,
@@ -12,7 +18,12 @@ ACTIVITIES = {
     5: LawnMowerActivity.RETURNING,
     6: LawnMowerActivity.DOCKED,
     13: LawnMowerActivity.DOCKED,
+    # 19 is the app-driven drive home, observed after a dock command.
+    19: LawnMowerActivity.RETURNING,
 }
+
+# A task is running in these states, so docking ends it first, like the app.
+TASK_STATES = {1, 3, 5, 19}
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -21,7 +32,41 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
 class Mower(MovaEntity, LawnMowerEntity):
     _attr_name = None
+    _attr_supported_features = (
+        LawnMowerEntityFeature.START_MOWING
+        | LawnMowerEntityFeature.PAUSE
+        | LawnMowerEntityFeature.DOCK
+    )
 
     @property
     def activity(self):
         return ACTIVITIES.get(self.coordinator.data["activity"])
+
+    async def _control(self, coro):
+        try:
+            await coro
+        except (Rejected, CloudError) as exc:
+            raise HomeAssistantError("MOVA did not acknowledge the command") from exc
+        await self.coordinator.async_request_refresh()
+
+    async def async_start_mowing(self):
+        activity = self.coordinator.data.get("activity")
+        if activity == 1:
+            return
+        if activity == 3:
+            # Resume the paused task where it stopped.
+            await self._control(
+                self.coordinator.client.task(
+                    self.coordinator.did, RESUME_TASK
+                )
+            )
+            return
+        await self._control(self.coordinator.client.command(self.coordinator.did, "start"))
+
+    async def async_pause(self):
+        await self._control(self.coordinator.client.command(self.coordinator.did, "pause"))
+
+    async def async_dock(self):
+        if self.coordinator.data.get("activity") in TASK_STATES:
+            await self._control(self.coordinator.client.command(self.coordinator.did, "stop"))
+        await self._control(self.coordinator.client.command(self.coordinator.did, "dock"))

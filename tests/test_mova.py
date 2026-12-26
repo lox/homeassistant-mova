@@ -309,6 +309,13 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                     "in": [{"m": "a", "p": 0, "o": 102, "d": {"region": [1]}}],
                 },
             ]
+            # Start skips when a fresh read says the mower is already mowing,
+            # even when the coordinator's data still says docked.
+            serve[0] = lambda: web.json_response(reading(6, 0))
+            await entry.runtime_data.async_refresh()
+            serve[0] = lambda: web.json_response(reading(1, 73))
+            await call("lawn_mower", "start_mowing", mower.entity_id)
+            assert len(commands) == 6
             # A command the mower rejects fails the service call, not silently.
             reject.append(1)
             with pytest.raises(HomeAssistantError):

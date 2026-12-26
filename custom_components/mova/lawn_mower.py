@@ -51,16 +51,23 @@ class Mower(MovaEntity, LawnMowerEntity):
             raise HomeAssistantError("MOVA did not acknowledge the command") from exc
         await self.coordinator.async_request_refresh()
 
+    async def _current_activity(self):
+        # Coordinator data can be five minutes old; commands branch on now.
+        try:
+            return (await self.coordinator.client.read(self.coordinator.did)).get(
+                "activity"
+            )
+        except (Rejected, CloudError) as exc:
+            raise HomeAssistantError("MOVA did not answer before the command") from exc
+
     async def async_start_mowing(self):
-        activity = self.coordinator.data.get("activity")
+        activity = await self._current_activity()
         if activity == 1:
             return
         if activity == 3:
             # Resume the paused task where it stopped.
             await self._control(
-                self.coordinator.client.task(
-                    self.coordinator.did, RESUME_TASK
-                )
+                self.coordinator.client.task(self.coordinator.did, RESUME_TASK)
             )
             return
         await self._control(self.coordinator.client.command(self.coordinator.did, "start"))
@@ -69,7 +76,7 @@ class Mower(MovaEntity, LawnMowerEntity):
         await self._control(self.coordinator.client.command(self.coordinator.did, "pause"))
 
     async def async_dock(self):
-        if self.coordinator.data.get("activity") in TASK_STATES:
+        if await self._current_activity() in TASK_STATES:
             await self._control(self.coordinator.client.command(self.coordinator.did, "stop"))
             # A dock sent while the task is still ending is acknowledged but
             # dropped; one live test lost it at zero delay and none at 1.5 s.

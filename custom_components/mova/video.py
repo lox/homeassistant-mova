@@ -112,10 +112,12 @@ class Stream:
         self._credentials = credentials
         self._library = library
         self._process = None
+        self._stopped = False
         self._stun_path = None
         self.url = None
 
     def start(self):
+        self._stopped = False
         with tempfile.NamedTemporaryFile(
             "w", prefix="mova-stun-", suffix=".conf", delete=False
         ) as stun:
@@ -129,6 +131,9 @@ class Stream:
                 stdout=subprocess.PIPE,
                 env=self._env,
             )
+            if self._stopped:
+                # stop() ran while the process was starting.
+                raise VideoError("The stream was stopped during startup.")
             self._process.stdin.write(request)
             self._process.stdin.flush()
             status, payload = read_response(self._process.stdout)
@@ -175,6 +180,7 @@ class Stream:
 
     def stop(self):
         """Shut the worker down and remove its transient STUN file."""
+        self._stopped = True
         process, self._process = self._process, None
         if process is not None:
             try:

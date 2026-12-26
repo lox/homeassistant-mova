@@ -432,6 +432,10 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                     {"did": "42", "siid": 2, "aiid": 50, "in": [on]},
                     {"did": "42", "siid": 2, "aiid": 50, "in": [off]},
                 ]
+                captured = hass.states.get(camera_state.entity_id).attributes[
+                    "last_capture"
+                ]
+                assert captured.startswith("20") and "T" in captured
 
                 # Later views serve the cached frame; the throttle keeps
                 # further captures away while the cache is fresh.

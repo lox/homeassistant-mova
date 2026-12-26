@@ -111,6 +111,34 @@ def test_read_exact_times_out_on_silence():
         os.close(write_fd)
 
 
+def test_stop_during_start_tears_down_the_worker():
+    from unittest.mock import MagicMock, patch
+
+    from custom_components.mova.video import Stream
+
+    stream = Stream(
+        ("/bin/true",),
+        {},
+        {"channel_id": "c", "product_id": "p", "device_name": "d", "p2p_info": "x"},
+        "/l/lib.so",
+    )
+    process = MagicMock()
+
+    def racing_popen(*args, **kwargs):
+        stream.stop()  # stop() runs while start() is between Popen and its check
+        return process
+
+    with (
+        patch(
+            "custom_components.mova.video.subprocess.Popen", side_effect=racing_popen
+        ),
+        pytest.raises(VideoError),
+    ):
+        stream.start()
+    process.stdin.write.assert_called()
+    process.wait.assert_called()
+
+
 def test_vendored_runtime_files_verify():
     names = [name for name in xp2p_assets.PINS if xp2p_assets._broken(name)]
     # The worker is regenerated from its embedded blob on first use.

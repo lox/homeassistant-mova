@@ -24,7 +24,7 @@ DOCKED = (6, 13)
 REFRESH_SECONDS = 120
 
 # Everything a capture can raise that users should see as one clear error.
-CAPTURE_ERRORS = (Rejected, CloudError, ClientError, VideoError, TimeoutError)
+CAPTURE_ERRORS = (Rejected, CloudError, ClientError, VideoError, TimeoutError, OSError)
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -39,6 +39,7 @@ class MowerCamera(MovaEntity, Camera):
         Camera.__init__(self)
         self._last_image = None
         self._last_capture = 0.0
+        self._captured_at = None
         self._last_error = None
         self._lock = asyncio.Lock()
 
@@ -46,9 +47,7 @@ class MowerCamera(MovaEntity, Camera):
     def extra_state_attributes(self):
         return {
             "last_capture": (
-                datetime.fromtimestamp(self._last_capture, tz=UTC).isoformat()
-                if self._last_capture
-                else None
+                self._captured_at.isoformat() if self._captured_at else None
             ),
             "last_error": self._last_error,
         }
@@ -85,6 +84,7 @@ class MowerCamera(MovaEntity, Camera):
             if image is not None:
                 self._last_image = image
                 self._last_error = None
+                self._captured_at = datetime.now(tz=UTC)
                 self.async_write_ha_state()
 
     async def _grab(self):

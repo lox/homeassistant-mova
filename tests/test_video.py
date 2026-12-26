@@ -146,6 +146,7 @@ def test_vendored_runtime_files_verify():
 
 
 def test_worker_installs_from_blob(tmp_path, monkeypatch):
+    import os
     import shutil
     from pathlib import Path
 
@@ -156,7 +157,11 @@ def test_worker_installs_from_blob(tmp_path, monkeypatch):
     monkeypatch.setattr(xp2p_assets, "ROOT", tmp_path)
     (tmp_path / xp2p_assets.WORKER).unlink(missing_ok=True)
     assert xp2p_assets._broken(xp2p_assets.WORKER)
-    xp2p_assets._install_worker()
+    # A copy that drops execute bits still runs: the state check restores them.
+    (tmp_path / "bin" / "linker64").chmod(0o644)
+    broken, _, _ = xp2p_assets._runtime_state()
+    assert broken == []
+    assert os.access(tmp_path / "bin" / "linker64", os.X_OK)
     assert not xp2p_assets._broken(xp2p_assets.WORKER)
     command, env = xp2p_assets.command()
     assert command[-2].endswith("linker64") and command[-1].endswith(

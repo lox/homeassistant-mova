@@ -150,6 +150,11 @@ def _runtime_state() -> tuple[list[str], bool, bool]:
     """Check every file off the event loop: (broken, tencent_ok, qemu_ok)."""
     if _broken(WORKER):
         _install_worker()
+    # Installs that copy files (Samba, file editors) can drop execute bits.
+    for relative in (WORKER, "bin/linker64", QEMU):
+        path = ROOT / relative
+        if path.is_file():
+            path.chmod(0o755)
     broken = [name for name in PINS if _broken(name)]
     tencent_ok = _file_hash(ROOT / TENCENT_LIB) == TENCENT_LIB_SHA256
     qemu_ok = _file_hash(ROOT / QEMU) == QEMU_BINARY_SHA256

@@ -42,7 +42,6 @@ class MowerCamera(MovaEntity, Camera):
             try:
                 await xp2p_assets.ensure(async_get_clientsession(self.hass))
                 credentials = await client.video_credentials(did)
-                await client.camera(did, True)
             except (Rejected, CloudError) as exc:
                 raise HomeAssistantError(
                     "MOVA did not answer the camera request"
@@ -50,6 +49,7 @@ class MowerCamera(MovaEntity, Camera):
             if not credentials.get("p2p_info"):
                 # The mower only publishes stream info while it can stream.
                 return self._last_image
+            await client.camera(did, True)
             stream = None
             try:
                 command, env = xp2p_assets.command()

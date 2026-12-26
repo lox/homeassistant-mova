@@ -76,6 +76,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
     getters = []
     commands = []
     reject = []
+    no_p2p = []
 
     async def handle(request):
         if request.path == LOGIN:
@@ -115,8 +116,9 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 assert call["accesstoken"] == call["accessToken"] == "tx-token"
             if kind == "getIdentity":
                 assert call["uid"] == "u7" and call["model"] == "mova.mower.g2584a"
+            payload = {} if kind == "getP2PInfo" and no_p2p else payloads[kind]
             return web.json_response(
-                {"code": 0, "success": True, "data": {"data": payloads[kind]}}
+                {"code": 0, "success": True, "data": {"data": payload}}
             )
         assert request.path == READ
         call = await request.json()
@@ -444,6 +446,15 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             await entry.runtime_data.async_refresh()
             await snap("docked.jpg")
             assert (tmp_path / "docked.jpg").read_bytes() == b"jpeg-bytes"
+            assert commands[-1] == {"did": "42", "siid": 2, "aiid": 50, "in": [off]}
+
+            # A withheld p2p info serves the last still and never switches the
+            # camera on.
+            no_p2p.append(True)
+            serve[0] = lambda: web.json_response(reading(2, 90))
+            await entry.runtime_data.async_refresh()
+            await snap("nop2p.jpg")
+            assert (tmp_path / "nop2p.jpg").read_bytes() == b"jpeg-bytes"
             assert commands[-1] == {"did": "42", "siid": 2, "aiid": 50, "in": [off]}
 
             serve[0] = lambda: web.Response(status=401)

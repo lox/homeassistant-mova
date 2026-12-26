@@ -62,20 +62,23 @@ def build_request(library, stun_file, credentials):
 
 
 def _read_exact(stream, count, deadline):
+    # Read the raw file object when there is one: a BufferedReader would
+    # swallow the payload behind the header, where select() cannot see it.
+    target = getattr(stream, "raw", stream)
     data = b""
     while len(data) < count:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise VideoError("The XP2P worker did not answer in time.")
         try:
-            fileno = stream.fileno()
+            fileno = target.fileno()
         except (AttributeError, OSError, ValueError):
             pass  # In-memory streams need no waiting; the worker's pipe does.
         else:
             ready, _, _ = select.select([fileno], [], [], remaining)
             if not ready:
                 raise VideoError("The XP2P worker did not answer in time.")
-        chunk = stream.read(count - len(data))
+        chunk = target.read(count - len(data))
         if not chunk:
             raise VideoError("The XP2P worker closed its output.")
         data += chunk

@@ -111,6 +111,22 @@ def test_read_exact_times_out_on_silence():
         os.close(write_fd)
 
 
+def test_read_response_when_the_reply_is_already_buffered():
+    # A buffered reader over a pipe holding the whole reply: select() alone
+    # cannot see bytes already swallowed into Python's buffer.
+    payload = b"0\nhttp://127.0.0.1:9/ipc.flv"
+    read_fd, write_fd = os.pipe()
+    os.write(write_fd, b"DXR1" + struct.pack("!II", 0, len(payload)) + payload)
+    try:
+        with os.fdopen(read_fd, "rb", closefd=False) as stream:
+            status, body = read_response(stream, timeout=1.0)
+        assert status == 0
+        assert body == payload
+    finally:
+        os.close(read_fd)
+        os.close(write_fd)
+
+
 def test_stop_during_start_tears_down_the_worker():
     from unittest.mock import MagicMock, patch
 

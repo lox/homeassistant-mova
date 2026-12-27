@@ -1,0 +1,213 @@
+"""The vendor's live MQTT status channel, as a minimal subscribe-only client.
+
+The app receives push updates for state, battery and telemetry on this
+channel; Home Assistant gets them the same way. MQTT 3.1.1 with QoS 0
+and clean sessions is small enough to speak directly over asyncio streams,
+which keeps the integration free of the paho dependency that only ships
+with Home Assistant's own MQTT integration.
+"""
+
+import asyncio
+import json
+import logging
+import random
+import ssl
+import string
+import struct
+from pathlib import Path
+
+from .cloud import CloudError
+
+_LOGGER = logging.getLogger(__name__)
+
+KEEPALIVE = 50
+# The vendor leaf omits Authority Key Identifier; strict mode rejects it.
+VENDOR_ROOT = Path(__file__).parent / "certs" / "vendor-root.pem"
+
+
+class MqttError(RuntimeError):
+    """The live channel could not be established."""
+
+
+def _varint(value: int) -> bytes:
+    out = bytearray()
+    while True:
+        digit = value % 128
+        value //= 128
+        if value:
+            out.append(digit | 0x80)
+        else:
+            out.append(digit)
+            return bytes(out)
+
+
+def _utf8(value: str) -> bytes:
+    raw = value.encode()
+    return struct.pack("!H", len(raw)) + raw
+
+
+def build_connect(client_id: str, username: str, password: str) -> bytes:
+    """MQTT 3.1.1 CONNECT with clean session and the account credentials."""
+    payload = _utf8("MQTT") + bytes([4, 0x02]) + struct.pack("!H", KEEPALIVE)
+    payload += _utf8(client_id)
+    payload += _utf8(username) + _utf8(password)
+    return bytes([0x10]) + _varint(len(payload)) + payload
+
+
+def build_subscribe(packet_id: int, topic: str) -> bytes:
+    body = struct.pack("!H", packet_id) + _utf8(topic) + bytes([0])
+    return bytes([0x82]) + _varint(len(body)) + body
+
+
+def build_pingreq() -> bytes:
+    return b"\xc0\x00"
+
+
+def extract_publish(frame: bytes):
+    """Return the payload of one PUBLISH frame, or None for other kinds."""
+    kind = frame[0] >> 4
+    if kind != 3:
+        return None
+    offset = 1
+    while frame[offset] & 0x80:  # skip the remaining-length varint
+        offset += 1
+    offset += 1
+    length = struct.unpack_from("!H", frame, offset)[0]
+    start = offset + 2 + length
+    # QoS 0 carries no packet identifier after the topic.
+    if frame[0] & 0x06:
+        start += 2
+    if len(frame) < start:
+        raise MqttError("Truncated PUBLISH frame.")
+    return frame[start:]
+
+
+def decode_properties(payload: bytes):
+    """Return the (siid, piid, value) triples of one push message."""
+    try:
+        message = json.loads(payload.decode())
+    except (ValueError, UnicodeDecodeError):
+        return None
+    inner = message.get("data") if isinstance(message, dict) else None
+    if not isinstance(inner, dict):
+        return None
+    if inner.get("method") != "properties_changed":
+        return None
+    params = inner.get("params")
+    if not isinstance(params, list):
+        return None
+    triples = []
+    for param in params:
+        if not isinstance(param, dict):
+            continue
+        siid, piid, value = param.get("siid"), param.get("piid"), param.get("value")
+        if type(siid) is int and type(piid) is int:
+            triples.append((siid, piid, value))
+    return triples
+
+
+class LiveChannel:
+    """Feed the coordinator from the vendor's status topic."""
+
+    def __init__(self, cloud, did, on_properties, on_state=None):
+        self._cloud = cloud
+        self._did = did
+        self._on_properties = on_properties
+        self._on_state = on_state
+
+    def _identity(self):
+        agent = "".join(
+            random.choice("ABCDEF") for _ in range(13)
+        )
+        host = (self._cloud.shard_host or "broker").split(".")[0]
+        return (
+            f"/status/{self._did}/{self._cloud.uid}/mova.mower.g2584a/sg/",
+            f"p_{self._cloud.uid}_{agent}_{host}",
+        )
+
+    def _ssl_context(self):
+        context = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
+        context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+        context.load_verify_locations(cadata=VENDOR_ROOT.read_text())
+        return context
+
+    async def _read_frame(self) -> bytes:
+        header = bytearray(await self._reader.readexactly(1))
+        multiplier = 1
+        length = 0
+        while True:
+            digit = (await self._reader.readexactly(1))[0]
+            header.append(digit)
+            length += (digit & 0x7F) * multiplier
+            multiplier *= 128
+            if not digit & 0x80:
+                break
+        body = await self._reader.readexactly(length)
+        return bytes(header) + body
+
+    async def run(self):
+        """Connect, subscribe, and push properties until cancelled."""
+        reconnect_delay = 1.0
+        while True:
+            try:
+                await self._session()
+                reconnect_delay = 1.0
+            except asyncio.CancelledError:
+                self._close()
+                raise
+            except (OSError, MqttError, CloudError, asyncio.IncompleteReadError) as exc:
+                self._close()
+                if self._on_state is not None:
+                    self._on_state(False)
+                _LOGGER.debug("Live channel down: %s; reconnecting", exc)
+                await asyncio.sleep(reconnect_delay)
+                reconnect_delay = min(reconnect_delay * 2, 300)
+
+    def _close(self):
+        if self._writer is not None:
+            self._writer.close()
+            self._writer = None
+        self._reader = None
+
+    async def _session(self):
+        topic, client_id = self._identity()
+        ssl_context = self._ssl_context() if self._cloud.secure else None
+        self._reader, self._writer = await asyncio.open_connection(
+            self._cloud.shard_host, self._cloud.shard_port, ssl=ssl_context
+        )
+        self._writer.write(
+            build_connect(client_id, self._cloud.uid, self._cloud.token)
+        )
+        await self._writer.drain()
+        reply = await self._read_frame()
+        if reply[0] >> 4 != 2 or reply[3] != 0:
+            code = reply[3] if len(reply) > 3 else -1
+            if code in (4, 5):
+                # The token rotated since sign-in; refresh and reconnect.
+                await self._cloud.refresh()
+            raise MqttError(f"MQTT connection refused ({code}).")
+        self._writer.write(build_subscribe(1, topic))
+        await self._writer.drain()
+        await self._read_frame()  # SUBACK
+        _LOGGER.debug("Live channel subscribed to %s", topic)
+        if self._on_state is not None:
+            self._on_state(True)
+        await self._pump()
+
+    async def _pump(self):
+        # Reads continuously; a quiet line still gets its pings sent and
+        # answered, which is all keepalive asks of a subscribe-only client.
+        while True:
+            try:
+                frame = await asyncio.wait_for(
+                    self._read_frame(), timeout=KEEPALIVE / 2
+                )
+            except TimeoutError:
+                self._writer.write(build_pingreq())
+                await self._writer.drain()
+                continue
+            payload = extract_publish(frame)
+            if payload is not None:
+                triples = decode_properties(payload)
+                if triples:
+                    self._on_properties(triples)

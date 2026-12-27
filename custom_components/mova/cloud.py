@@ -79,6 +79,25 @@ class Cloud:
         self._request_id = int(time.time() * 1000) % 10000
         # Commands and the poller share this client; rediscovery runs once.
         self._route_lock = asyncio.Lock()
+        self._token = ""
+        self._host = None
+        self.secure = True
+        self.shard_port = 19974
+
+    @property
+    def token(self) -> str:
+        """The current access token, also the live channel's password."""
+        return self._token
+
+    @property
+    def shard_host(self) -> str | None:
+        """The per-device host carrying both the API and the MQTT broker."""
+        return self._host
+
+    async def refresh(self):
+        """Sign in again for a fresh token when the live channel is refused."""
+        self.expires = 0
+        await self._login()
 
     async def _post(self, path, **kwargs):
         try:
@@ -128,6 +147,7 @@ class Cloud:
         token = login.get("access_token")
         if not isinstance(token, str) or not token.strip():
             raise Rejected
+        self._token = token
         ttl = login.get("expires_in", 3600)
         if isinstance(ttl, str) and re.fullmatch(r"[0-9]{1,10}", ttl):
             ttl = int(ttl)
@@ -170,6 +190,7 @@ class Cloud:
         except (KeyError, AttributeError, TypeError):
             raise CloudError("unexpected device list format") from None
         self.shard = shard if re.fullmatch(r"[0-9]+", shard) else "20000"
+        self._host = (device.get("bindDomain") or "").split(":")[0] or None
         version = device.get("ver") or device.get("fw_ver")
         self.firmware = (
             version

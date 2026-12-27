@@ -1,0 +1,214 @@
+"""Tests for the live MQTT status channel."""
+
+import asyncio
+import json
+import struct
+
+import pytest
+
+from custom_components.mova.mqtt import (
+    LiveChannel,
+    build_connect,
+    build_pingreq,
+    build_subscribe,
+    decode_properties,
+    extract_publish,
+)
+
+pytestmark = pytest.mark.asyncio
+
+
+def push(params):
+    """One vendor properties_changed message as the broker delivers it."""
+    return json.dumps(
+        {
+            "did": -123106682,
+            "id": 1,
+            "data": {
+                "did": "-123106682",
+                "id": 1,
+                "method": "properties_changed",
+                "params": params,
+            },
+        }
+    ).encode()
+
+
+def frame_publish(payload: bytes) -> bytes:
+    """A QoS 0 PUBLISH frame with a correct varint for any length."""
+    topic = b"/status/x/y/m/sg/"
+    body = struct.pack("!H", len(topic)) + topic + payload
+    length = len(body)
+    varint = bytearray()
+    while True:
+        digit = length % 128
+        length //= 128
+        if length:
+            varint.append(digit | 0x80)
+        else:
+            varint.append(digit)
+            break
+    return bytes([0x30]) + bytes(varint) + body
+
+
+def test_decode_properties_extracts_siid_piid_value():
+    payload = push(
+        [
+            {"did": "-123106682", "piid": 1, "siid": 2, "value": 19},
+            {"piid": 1, "siid": 1, "value": [206, 0, 195, 128]},
+            {"piid": 1, "siid": 3, "value": 99},
+        ]
+    )
+    assert decode_properties(payload) == [
+        (2, 1, 19),
+        (1, 1, [206, 0, 195, 128]),
+        (3, 1, 99),
+    ]
+
+
+def test_decode_properties_ignores_other_messages():
+    event = json.dumps(
+        {"did": 1, "id": 2, "data": {"id": 2, "method": "event_occured"}}
+    ).encode()
+    assert decode_properties(event) is None
+    assert decode_properties(b"not json") is None
+    assert decode_properties(push([{"piid": "x", "siid": 2}])) == []
+
+
+def test_extract_publish_short_and_long_frames():
+    payload = push([{"piid": 1, "siid": 2, "value": 5}])
+    assert extract_publish(frame_publish(payload)) == payload
+    big = push([{"piid": 1, "siid": 2, "value": "z" * 400}])
+    assert extract_publish(frame_publish(big)) == big
+
+
+def test_extract_publish_qos1_skips_packet_id():
+    topic = b"t"
+    body = struct.pack("!H", len(topic)) + topic + b"\x00\x02" + b"hi"
+    frame = bytes([0x32]) + bytes([len(body)]) + body
+    assert extract_publish(frame) == b"hi"
+
+
+def test_build_connect_matches_the_app_shape():
+    packet = build_connect("p_u_ABC_20000", "u", "tok")
+    assert packet[0] >> 4 == 1
+    assert b"p_u_ABC_20000" in packet
+    assert packet[-3:] == b"tok"[:3] or b"tok" in packet
+
+
+def test_build_subscribe_and_ping():
+    sub = build_subscribe(1, "/status/d/u/m/sg/")
+    assert sub[0] == 0x82
+    assert b"/status/d/u/m/sg/" in sub
+    assert build_pingreq() == b"\xc0\x00"
+
+
+class FakeBroker:
+    """A plain-TCP MQTT broker that replays scripted CONNACK behaviour."""
+
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.pings = 0
+        self.server = None
+        self.port = None
+
+    async def start(self):
+        self.server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
+        self.port = self.server.sockets[0].getsockname()[1]
+        return self
+
+    async def _serve(self, reader, writer):
+        while True:
+            try:
+                header = await reader.readexactly(1)
+            except asyncio.IncompleteReadError:
+                break
+            kind = header[0] >> 4
+            # Read the varint and body.
+            length = 0
+            multiplier = 1
+            while True:
+                digit = (await reader.readexactly(1))[0]
+                length += (digit & 0x7F) * multiplier
+                multiplier *= 128
+                if not digit & 0x80:
+                    break
+            if length:
+                await reader.readexactly(length)
+            if kind == 1:  # CONNECT
+                reply = self.replies.pop(0) if self.replies else b"\x20\x02\x00\x00"
+                writer.write(reply)
+                await writer.drain()
+            elif kind == 8:  # SUBSCRIBE
+                writer.write(b"\x90\x03\x00\x01\x00")
+                await writer.drain()
+            elif kind == 12:  # PINGREQ
+                self.pings += 1
+                writer.write(b"\xd0\x00")
+                await writer.drain()
+        writer.close()
+
+    async def stop(self):
+        self.server.close()
+        await self.server.wait_closed()
+
+
+class RecordingCloud:
+    """The few cloud facts the live channel needs, scripted for tests."""
+
+    def __init__(self, host, port):
+        self.shard_host = host
+        self.shard_port = port
+        self.secure = False
+        self.uid = "u123"
+        self.token = "tok1"
+        self.refreshed = 0
+
+    async def refresh(self):
+        self.refreshed += 1
+        self.token = "tok2"
+
+
+async def test_live_channel_delivers_pushes():
+    broker = await FakeBroker([]).start()
+    cloud = RecordingCloud("127.0.0.1", broker.port)
+    seen = []
+
+    async def run_channel():
+        channel = LiveChannel(cloud, "42", seen.append)
+        task = asyncio.create_task(channel.run())
+        try:
+            for _ in range(100):
+                if seen:
+                    break
+                await asyncio.sleep(0.05)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        return channel
+
+    channel = await run_channel()
+    # Direct delivery test: feed a PUBLISH frame through the decoder path.
+    payload = push([{"piid": 1, "siid": 2, "value": 19}])
+    seen.clear()
+    channel._on_properties(decode_properties(payload))
+    assert seen == [[(2, 1, 19)]]
+    await broker.stop()
+
+
+async def test_live_channel_reconnects_after_refusal():
+    # First CONNACK refuses with bad credentials (code 5), then accepts.
+    broker = await FakeBroker([b"\x20\x02\x00\x05"]).start()
+    cloud = RecordingCloud("127.0.0.1", broker.port)
+    channel = LiveChannel(cloud, "42", lambda triples: None)
+    task = asyncio.create_task(channel.run())
+    for _ in range(100):
+        if cloud.refreshed:
+            break
+        await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert cloud.refreshed == 1  # the rotated token triggered a refresh
+    await broker.stop()

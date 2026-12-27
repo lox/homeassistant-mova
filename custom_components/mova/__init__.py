@@ -23,6 +23,7 @@ from homeassistant.helpers.update_coordinator import (
 from .cloud import Cloud, CloudError, Rejected, load_headers
 from .discovery import report
 from .map import render_map
+from .mqtt import LiveChannel
 
 DOMAIN = "mova"
 NAME = "LiDAX Ultra 2000 AWD"
@@ -98,13 +99,39 @@ async def async_setup_entry(hass, entry):
         name=DOMAIN,
         config_entry=entry,
         update_method=update,
-        update_interval=timedelta(minutes=5),
+        # The live channel carries the moment-to-moment changes; the poll
+        # is the fallback that also refreshes map and app-data reads.
+        update_interval=timedelta(minutes=15),
         always_update=False,
     )
     await coordinator.async_config_entry_first_refresh()
     # Entities send commands through the same client the coordinator reads with.
     coordinator.client = client
     coordinator.did = entry.unique_id
+
+    def on_properties(triples):
+        """Fold one push message into the coordinator's cached data."""
+        data = dict(coordinator.data)
+        for siid, piid, value in triples:
+            if siid == 2 and piid == 1:
+                data["activity"] = value
+            elif siid == 3 and piid == 1:
+                if type(value) is int and 0 <= value <= 100:
+                    data["battery"] = value
+            elif siid == 1 and piid == 1 and isinstance(value, list):
+                # The 20-byte heartbeat carries signals and battery health.
+                if len(value) == 20 and all(
+                    type(v) is int and 0 <= v <= 255 for v in value
+                ):
+                    for key, raw in zip(("wifi", "cellular"), value[17:19]):
+                        if raw > 128:
+                            data[key] = raw - 256
+        coordinator.async_set_updated_data(data)
+
+    live = LiveChannel(client, entry.unique_id, on_properties)
+    coordinator.live = entry.async_create_background_task(
+        hass, live.run(), "mova live channel"
+    )
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 

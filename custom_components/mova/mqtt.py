@@ -121,12 +121,16 @@ class LiveChannel:
         self._writer = None
         self._subscribed = False
         self._refused = False
+        # Tests drive the channel over plain sockets; production always TLS.
+        self._tls = True
         self._ssl = None
 
     def _identity(self):
         agent = "".join(random.choice("ABCDEF") for _ in range(13))
         host = (self._cloud.shard_host or "broker").split(".")[0]
         uid = getattr(self._cloud, "account_uid", None) or self._cloud.uid
+        if not isinstance(uid, str) or not uid.strip():
+            raise MqttError("No account uid for the live channel.")
         return (
             f"/status/{self._did}/{uid}/{MODEL}/sg/",
             f"p_{uid}_{agent}_{host}",
@@ -193,7 +197,7 @@ class LiveChannel:
         if not port.isdigit():
             host, port = self._cloud.shard_host or "", 19974
         # Tests talk to plain sockets; the vendor broker always has TLS.
-        context = await self._ssl_context() if self._cloud.secure else None
+        context = await self._ssl_context() if self._tls else None
         self._reader, self._writer = await asyncio.open_connection(
             host, int(port), ssl=context
         )
@@ -210,8 +214,14 @@ class LiveChannel:
             raise MqttError(f"MQTT connection refused ({code}).")
         self._writer.write(build_subscribe(1, topic))
         await self._writer.drain()
-        suback = await self._read_frame()
-        if suback[0] >> 4 != 9 or suback[-1] == 0x80:
+        # The broker may send matching PUBLISHes before the SUBACK, so
+        # frames are read until the SUBACK itself arrives.
+        while True:
+            suback = await self._read_frame()
+            if suback[0] >> 4 == 9:
+                break
+            self._deliver(suback)
+        if suback[-1] == 0x80:
             raise MqttError("MQTT subscription refused.")
         self._subscribed = True
         self._refused = False
@@ -241,8 +251,11 @@ class LiveChannel:
             # gone (router restart, NAT rebinding): drop and reconnect.
             async with asyncio.timeout(KEEPALIVE + PING_INTERVAL):
                 frame = await self._read_frame()
-            payload = extract_publish(frame)
-            if payload is not None:
-                triples = decode_properties(payload)
-                if triples:
-                    self._on_properties(triples)
+            self._deliver(frame)
+
+    def _deliver(self, frame: bytes):
+        payload = extract_publish(frame)
+        if payload is not None:
+            triples = decode_properties(payload)
+            if triples:
+                self._on_properties(triples)

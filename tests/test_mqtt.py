@@ -172,7 +172,6 @@ class RecordingCloud:
         self.uid = "fallback-uid"
         self.account_uid = "u123"
         self.token = "tok1"
-        self.secure = False
         self.refreshed = 0
 
     async def refresh(self):
@@ -187,6 +186,7 @@ async def test_live_channel_delivers_pushes():
 
     async def run_channel():
         channel = LiveChannel(cloud, "42", seen.append)
+        channel._tls = False  # the fake broker speaks plain MQTT
         task = asyncio.create_task(channel.run())
         try:
             for _ in range(100):
@@ -213,6 +213,7 @@ async def test_live_channel_reconnects_after_refusal():
     broker = await FakeBroker([b"\x20\x02\x00\x05"]).start()
     cloud = RecordingCloud(f"127.0.0.1:{broker.port}")
     channel = LiveChannel(cloud, "42", lambda triples: None)
+    channel._tls = False  # the fake broker speaks plain MQTT
     task = asyncio.create_task(channel.run())
     for _ in range(100):
         if cloud.refreshed:

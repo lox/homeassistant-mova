@@ -13,6 +13,7 @@ import logging
 import random
 import ssl
 import struct
+import time
 from pathlib import Path
 
 from .cloud import MODEL
@@ -23,6 +24,8 @@ _LOGGER = logging.getLogger(__name__)
 # ping goes out on a fixed 25-second rhythm no matter how busy the line is.
 KEEPALIVE = 50
 PING_INTERVAL = 25
+# No MQTT frame from this broker is anywhere near this big.
+MAX_FRAME = 1 << 24
 # The vendor leaf omits Authority Key Identifier; strict mode rejects it.
 VENDOR_ROOT = Path(__file__).parent / "certs" / "vendor-root.pem"
 
@@ -120,6 +123,7 @@ class LiveChannel:
         self._reader = None
         self._writer = None
         self._subscribed = False
+        self._subscribed_at = 0.0
         self._refused = False
         # Tests drive the channel over plain sockets; production always TLS.
         self._tls = True
@@ -162,6 +166,8 @@ class LiveChannel:
             multiplier *= 128
             if not digit & 0x80:
                 break
+        if length > MAX_FRAME:
+            raise MqttError("MQTT frame larger than the broker should send.")
         body = await self._reader.readexactly(length)
         return bytes(header) + body
 
@@ -179,7 +185,12 @@ class LiveChannel:
                 # the backoff over, while failures keep growing it.
                 self._close()
                 _LOGGER.debug("Live channel down: %s; reconnecting", exc)
-                if self._subscribed:
+                # A subscription that lived past a keepalive window was a
+                # healthy session; a drop from it starts the backoff over,
+                # while a broker that flaps subscriptions keeps growing it.
+                if self._subscribed and (
+                    time.monotonic() - self._subscribed_at > KEEPALIVE
+                ):
                     reconnect_delay = 1.0
                 self._subscribed = False
                 await asyncio.sleep(reconnect_delay)
@@ -240,6 +251,7 @@ class LiveChannel:
         if suback[-1] == 0x80:
             raise MqttError("MQTT subscription refused.")
         self._subscribed = True
+        self._subscribed_at = time.monotonic()
         self._refused = False
         _LOGGER.debug("Live channel subscribed to %s", topic)
 

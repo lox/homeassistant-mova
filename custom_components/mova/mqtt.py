@@ -192,6 +192,10 @@ class LiveChannel:
         self._reader = None
 
     async def _session(self):
+        async with asyncio.timeout(KEEPALIVE):
+            await self._handshake()
+
+    async def _handshake(self):
         topic, client_id, uid = self._identity()
         host, _, port = (self._cloud.shard_host or "").rpartition(":")
         if not port.isdigit():

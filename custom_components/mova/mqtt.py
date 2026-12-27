@@ -192,8 +192,20 @@ class LiveChannel:
         self._reader = None
 
     async def _session(self):
+        # The handshake gets its own window; a stalled broker returns to
+        # the reconnect loop instead of hanging the channel. The pump then
+        # runs unbounded beside its pinger, dropping only a quiet line.
         async with asyncio.timeout(KEEPALIVE):
             await self._handshake()
+        pinger = asyncio.create_task(self._ping_loop())
+        try:
+            await self._pump()
+        finally:
+            pinger.cancel()
+            try:
+                await pinger
+            except asyncio.CancelledError:
+                pass
 
     async def _handshake(self):
         topic, client_id, uid = self._identity()
@@ -230,15 +242,6 @@ class LiveChannel:
         self._subscribed = True
         self._refused = False
         _LOGGER.debug("Live channel subscribed to %s", topic)
-        pinger = asyncio.create_task(self._ping_loop())
-        try:
-            await self._pump()
-        finally:
-            pinger.cancel()
-            try:
-                await pinger
-            except asyncio.CancelledError:
-                pass
 
     async def _ping_loop(self):
         # A fixed rhythm keeps the broker from timing a busy session out;

@@ -151,13 +151,17 @@ class Cloud:
         token = login.get("access_token")
         if not isinstance(token, str) or not token.strip():
             raise Rejected
-        self._token = token
         ttl = login.get("expires_in", 3600)
         if isinstance(ttl, str) and re.fullmatch(r"[0-9]{1,10}", ttl):
             ttl = int(ttl)
         if type(ttl) not in (int, float) or ttl <= 0:
             raise CloudError("invalid session lifetime")
         self.headers["dreame-auth"] = f"bearer {token}"
+        self._token = token
+        # The live channel signs in as the account, not as the device owner.
+        account_uid = login.get("uid")
+        if isinstance(account_uid, str) and account_uid.strip():
+            self.account_uid = account_uid
         self.expires = time.monotonic() + ttl * 0.9
 
     async def discover(self):

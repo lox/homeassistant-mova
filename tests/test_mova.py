@@ -92,7 +92,11 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             if len(logins) == 2:
                 return web.Response(status=429, text="private-vendor-message")
             return web.json_response(
-                {"access_token": "fixture-token", "expires_in": 3600}
+                {
+                    "access_token": "fixture-token",
+                    "expires_in": 3600,
+                    "uid": "u7",
+                }
             )
         assert request.headers["dreame-auth"] == "bearer fixture-token"
         if request.path == LIST:

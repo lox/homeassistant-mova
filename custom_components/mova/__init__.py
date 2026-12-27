@@ -106,9 +106,10 @@ async def async_setup_entry(hass, entry):
         name=DOMAIN,
         config_entry=entry,
         update_method=update,
-        # The live channel carries the moment-to-moment changes; the poll
-        # is the fallback that also refreshes map and app-data reads.
-        update_interval=timedelta(minutes=15),
+        # The live channel carries the moment-to-moment changes, but a
+        # transient cloud failure still recovers on the old five-minute
+        # cadence rather than a quarter-hour.
+        update_interval=timedelta(minutes=5),
         always_update=False,
     )
     # Pushed values, with the moment they landed; see update().

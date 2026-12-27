@@ -89,6 +89,16 @@ def test_extract_publish_qos1_skips_packet_id():
     assert extract_publish(frame) == b"hi"
 
 
+def test_identity_prefers_the_account_uid():
+    from custom_components.mova.mqtt import LiveChannel
+
+    cloud = RecordingCloud("127.0.0.1:1883")
+    channel = LiveChannel(cloud, "42", lambda t: None)
+    topic, client_id = channel._identity()
+    assert "/status/42/u123/mova.mower.g2584a/sg/" == topic
+    assert client_id.startswith("p_u123_")
+
+
 def test_build_connect_matches_the_app_shape():
     packet = build_connect("p_u_ABC_20000", "u", "tok")
     assert packet[0] >> 4 == 1
@@ -158,7 +168,8 @@ class RecordingCloud:
 
     def __init__(self, host):
         self.shard_host = host
-        self.uid = "u123"
+        self.uid = "fallback-uid"
+        self.account_uid = "u123"
         self.token = "tok1"
         self.secure = False
         self.refreshed = 0

@@ -15,6 +15,8 @@ import ssl
 import struct
 from pathlib import Path
 
+from .cloud import MODEL
+
 _LOGGER = logging.getLogger(__name__)
 
 # The broker drops clients that send nothing within 1.5 x keepalive, so a
@@ -124,9 +126,10 @@ class LiveChannel:
     def _identity(self):
         agent = "".join(random.choice("ABCDEF") for _ in range(13))
         host = (self._cloud.shard_host or "broker").split(".")[0]
+        uid = getattr(self._cloud, "account_uid", None) or self._cloud.uid
         return (
-            f"/status/{self._did}/{self._cloud.uid}/mova.mower.g2584a/sg/",
-            f"p_{self._cloud.uid}_{agent}_{host}",
+            f"/status/{self._did}/{uid}/{MODEL}/sg/",
+            f"p_{uid}_{agent}_{host}",
         )
 
     async def _ssl_context(self):

@@ -107,6 +107,25 @@ def test_build_connect_matches_the_app_shape():
     assert packet[-3:] == b"tok"[:3] or b"tok" in packet
 
 
+def test_leaf_pin_matches_the_live_certificate():
+    import hashlib
+    from pathlib import Path
+
+    live = Path("/home/user/workspace/repo/.amp/in/orb-backup/mova-control/chain-1.pem")
+    if not live.exists():  # the live chain capture is orb-local
+        pytest.skip("no live chain capture available")
+    import subprocess
+
+    der = subprocess.run(
+        ["openssl", "x509", "-in", str(live), "-outform", "DER"],
+        capture_output=True,
+        check=True,
+    ).stdout
+    from custom_components.mova.mqtt import LEAF_SHA256
+
+    assert hashlib.sha256(der).hexdigest() == LEAF_SHA256
+
+
 def test_build_subscribe_and_ping():
     sub = build_subscribe(1, "/status/d/u/m/sg/")
     assert sub[0] == 0x82

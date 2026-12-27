@@ -8,6 +8,7 @@ with Home Assistant's own MQTT integration.
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import random
@@ -26,6 +27,11 @@ KEEPALIVE = 50
 PING_INTERVAL = 25
 # No MQTT frame from this broker is anywhere near this big.
 MAX_FRAME = 1 << 24
+# The vendor leaf omits Authority Key Identifier, which OpenSSL's strict
+# flag rejects, so the chain check cannot stay strict; the broker's exact
+# server certificate is therefore pinned by digest, on top of the chain
+# and hostname checks, to close what relaxing strict would open.
+LEAF_SHA256 = "4c0c54787c23cde27885dbf5fed6c30fc73d5b9a4f988587c483d017280b7a71"
 # The vendor leaf omits Authority Key Identifier; strict mode rejects it.
 VENDOR_ROOT = Path(__file__).parent / "certs" / "vendor-root.pem"
 
@@ -228,6 +234,14 @@ class LiveChannel:
         self._reader, self._writer = await asyncio.open_connection(
             host, int(port), ssl=context
         )
+        # The pinned identity: only this exact server certificate is
+        # accepted, so the relaxed strict flag cannot admit a substitute.
+        if context is not None:
+            der = self._writer.transport.get_extra_info("ssl_object").getpeercert(
+                binary_form=True
+            )
+            if hashlib.sha256(der).hexdigest() != LEAF_SHA256:
+                raise MqttError("The MQTT broker's certificate is not the pinned one.")
         self._writer.write(build_connect(client_id, uid, self._cloud.token))
         await self._writer.drain()
         reply = await self._read_frame()

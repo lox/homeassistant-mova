@@ -1,5 +1,6 @@
 """Exercise Core's config flow, state machine and commands without a live account."""
 
+import asyncio
 import json
 from io import BytesIO
 from typing import ClassVar
@@ -421,6 +422,20 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             StubLive.instances[0].on_properties([(2, 1, "junk")])
             await hass.async_block_till_done()
             check("mowing", "77")  # junk values never reach the cache
+
+            # A push that lands while a poll is running survives it: the
+            # in-flight poll read older values but must not overwrite them.
+            import time as _time
+
+            serve[0] = lambda: web.json_response(reading(2, 90))
+            task = asyncio.create_task(entry.runtime_data.async_refresh())
+            await asyncio.sleep(0)
+            entry.runtime_data.live_overlay = {
+                "activity": (_time.monotonic(), 1),
+                "battery": (_time.monotonic(), 64),
+            }
+            await task
+            check("mowing", "64")
 
             # Commands: start from docked, resume a paused task, pause, dock.
             async def call(domain, service, entity_id):

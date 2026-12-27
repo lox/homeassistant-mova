@@ -194,7 +194,7 @@ class Cloud:
         except (KeyError, AttributeError, TypeError):
             raise CloudError("unexpected device list format") from None
         self.shard = shard if re.fullmatch(r"[0-9]+", shard) else "20000"
-        self._host = (device.get("bindDomain") or "").split(":")[0] or None
+        self._host = (device.get("bindDomain") or "").strip() or None
         version = device.get("ver") or device.get("fw_ver")
         self.firmware = (
             version

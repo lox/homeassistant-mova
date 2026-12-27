@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from datetime import timedelta
 
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
@@ -78,6 +79,7 @@ async def async_setup_entry(hass, entry):
         client = await make_client(hass, entry.data)
 
     async def update():
+        started = time.monotonic()
         try:
             data = await client.read(entry.unique_id)
             try:
@@ -87,6 +89,11 @@ async def async_setup_entry(hass, entry):
                 raise
             except CloudError:
                 pass  # Report missing map data without dropping the mower.
+            # A push that landed while this poll was running is newer than
+            # the read, so it survives the poll's full-dict replace.
+            for key, (stamp, value) in coordinator.live_overlay.items():
+                if stamp > started:
+                    data[key] = value
             return data
         except Rejected:
             raise ConfigEntryAuthFailed("MOVA rejected the session") from None
@@ -104,6 +111,8 @@ async def async_setup_entry(hass, entry):
         update_interval=timedelta(minutes=15),
         always_update=False,
     )
+    # Pushed values, with the moment they landed; see update().
+    coordinator.live_overlay = {}
     await coordinator.async_config_entry_first_refresh()
     # Entities send commands through the same client the coordinator reads with.
     coordinator.client = client
@@ -114,16 +123,20 @@ async def async_setup_entry(hass, entry):
 
         Listeners are fired directly rather than through a data update, so
         the scheduled poll keeps its rhythm and the map and app data stay
-        fresh while the mower is busy.
+        fresh while the mower is busy. The overlay remembers what a push
+        set and when, so an in-flight poll cannot overwrite it.
         """
         data = dict(coordinator.data)
+        now = time.monotonic()
         for siid, piid, value in triples:
             if siid == 2 and piid == 1:
                 if type(value) is int:
                     data["activity"] = value
+                    coordinator.live_overlay["activity"] = (now, value)
             elif siid == 3 and piid == 1:
                 if type(value) is int and 0 <= value <= 100:
                     data["battery"] = value
+                    coordinator.live_overlay["battery"] = (now, value)
             elif (
                 siid == 1
                 and piid == 1
@@ -137,6 +150,7 @@ async def async_setup_entry(hass, entry):
                 for key, raw in zip(("wifi", "cellular"), value[17:19]):
                     if raw > 128:
                         data[key] = raw - 256
+                        coordinator.live_overlay[key] = (now, raw - 256)
         coordinator.data = data
         coordinator.async_update_listeners()
 

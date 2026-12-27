@@ -118,6 +118,8 @@ class LiveChannel:
         self._reader = None
         self._writer = None
         self._subscribed = False
+        self._refused = False
+        self._ssl = None
 
     def _identity(self):
         agent = "".join(random.choice("ABCDEF") for _ in range(13))
@@ -127,11 +129,19 @@ class LiveChannel:
             f"p_{self._cloud.uid}_{agent}_{host}",
         )
 
-    def _ssl_context(self):
-        context = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
-        context.verify_flags &= ~ssl.VERIFY_X509_STRICT
-        context.load_verify_locations(cadata=VENDOR_ROOT.read_text())
-        return context
+    async def _ssl_context(self):
+        # Loading the trust stores blocks; build the context once, off the
+        # event loop, and reuse it for every reconnect.
+        if self._ssl is None:
+
+            def build():
+                context = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
+                context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+                context.load_verify_locations(cadata=VENDOR_ROOT.read_text())
+                return context
+
+            self._ssl = await asyncio.to_thread(build)
+        return self._ssl
 
     async def _read_frame(self) -> bytes:
         header = bytearray(await self._reader.readexactly(1))
@@ -151,20 +161,19 @@ class LiveChannel:
         """Connect, subscribe, and push properties until cancelled."""
         reconnect_delay = 1.0
         while True:
-            # A session that had subscribed was healthy; its drop starts the
-            # backoff over, while failures after failures keep growing it.
-            was_subscribed = self._subscribed
-            self._subscribed = False
             try:
                 await self._session()
             except asyncio.CancelledError:
                 self._close()
                 raise
             except BaseException as exc:  # noqa: BLE001 - reconnect anyway
+                # A session that had subscribed was healthy; its drop starts
+                # the backoff over, while failures keep growing it.
                 self._close()
                 _LOGGER.debug("Live channel down: %s; reconnecting", exc)
-                if was_subscribed:
+                if self._subscribed:
                     reconnect_delay = 1.0
+                self._subscribed = False
                 await asyncio.sleep(reconnect_delay)
                 reconnect_delay = min(reconnect_delay * 2, 300)
 
@@ -180,7 +189,7 @@ class LiveChannel:
         if not port.isdigit():
             host, port = self._cloud.shard_host or "", 19974
         # Tests talk to plain sockets; the vendor broker always has TLS.
-        context = self._ssl_context() if self._cloud.secure else None
+        context = await self._ssl_context() if self._cloud.secure else None
         self._reader, self._writer = await asyncio.open_connection(
             host, int(port), ssl=context
         )
@@ -189,8 +198,10 @@ class LiveChannel:
         reply = await self._read_frame()
         if len(reply) < 4 or reply[0] >> 4 != 2 or reply[3] != 0:
             code = reply[3] if len(reply) > 3 else -1
-            if code in (4, 5):
-                # The token rotated since sign-in; refresh and reconnect.
+            if code in (4, 5) and not self._refused:
+                # The token rotated since sign-in; one refresh covers an
+                # outage, so a persistent refusal does not re-login forever.
+                self._refused = True
                 await self._cloud.refresh()
             raise MqttError(f"MQTT connection refused ({code}).")
         self._writer.write(build_subscribe(1, topic))
@@ -199,6 +210,7 @@ class LiveChannel:
         if suback[0] >> 4 != 9 or suback[-1] == 0x80:
             raise MqttError("MQTT subscription refused.")
         self._subscribed = True
+        self._refused = False
         _LOGGER.debug("Live channel subscribed to %s", topic)
         pinger = asyncio.create_task(self._ping_loop())
         try:

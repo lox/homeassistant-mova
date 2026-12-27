@@ -79,12 +79,29 @@ class Cloud:
         self._request_id = int(time.time() * 1000) % 10000
         # Commands and the poller share this client; rediscovery runs once.
         self._route_lock = asyncio.Lock()
+        self._token = ""
+        self._host = None
 
-    async def _post(self, path, **kwargs):
+    @property
+    def token(self) -> str:
+        """The current access token, also the live channel's password."""
+        return self._token
+
+    @property
+    def shard_host(self) -> str | None:
+        """The per-device host carrying both the API and the MQTT broker."""
+        return self._host
+
+    async def refresh(self):
+        """Sign in again for a fresh token when the live channel is refused."""
+        self.expires = 0
+        await self._login()
+
+    async def _post(self, path, headers=None, **kwargs):
         try:
             async with self.session.post(
                 BASE + path,
-                headers=self.headers,
+                headers=headers or self.headers,
                 allow_redirects=False,
                 timeout=ClientTimeout(total=20),
                 **kwargs,
@@ -109,11 +126,15 @@ class Cloud:
         return body
 
     async def _login(self):
-        self.headers["dreame-auth"] = "bearer"
+        # The login itself carries a bare bearer; the shared headers only
+        # move to the new token once it exists, so a concurrent request
+        # never borrows half a refresh.
+        headers = dict(self.headers, **{"dreame-auth": "bearer"})
         # MOVAhome's password grant uses a fixed suffix, as in homebridge-mova.
         digest = hashlib.md5((self.password + "RAylYC%fmSKp7%Tq").encode()).hexdigest()
         login = await self._post(
             "/dreame-auth/oauth/token",
+            headers=headers,
             data={
                 "grant_type": "password",
                 "scope": "all",
@@ -134,6 +155,11 @@ class Cloud:
         if type(ttl) not in (int, float) or ttl <= 0:
             raise CloudError("invalid session lifetime")
         self.headers["dreame-auth"] = f"bearer {token}"
+        self._token = token
+        # The live channel signs in as the account, not as the device owner.
+        account_uid = login.get("uid")
+        if isinstance(account_uid, str) and account_uid.strip():
+            self.account_uid = account_uid
         self.expires = time.monotonic() + ttl * 0.9
 
     async def discover(self):
@@ -170,6 +196,7 @@ class Cloud:
         except (KeyError, AttributeError, TypeError):
             raise CloudError("unexpected device list format") from None
         self.shard = shard if re.fullmatch(r"[0-9]+", shard) else "20000"
+        self._host = (device.get("bindDomain") or "").strip() or None
         version = device.get("ver") or device.get("fw_ver")
         self.firmware = (
             version

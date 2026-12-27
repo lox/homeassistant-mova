@@ -156,12 +156,11 @@ class FakeBroker:
 class RecordingCloud:
     """The few cloud facts the live channel needs, scripted for tests."""
 
-    def __init__(self, host, port):
+    def __init__(self, host):
         self.shard_host = host
-        self.shard_port = port
-        self.secure = False
         self.uid = "u123"
         self.token = "tok1"
+        self.secure = False
         self.refreshed = 0
 
     async def refresh(self):
@@ -171,7 +170,7 @@ class RecordingCloud:
 
 async def test_live_channel_delivers_pushes():
     broker = await FakeBroker([]).start()
-    cloud = RecordingCloud("127.0.0.1", broker.port)
+    cloud = RecordingCloud(f"127.0.0.1:{broker.port}")
     seen = []
 
     async def run_channel():
@@ -200,7 +199,7 @@ async def test_live_channel_delivers_pushes():
 async def test_live_channel_reconnects_after_refusal():
     # First CONNACK refuses with bad credentials (code 5), then accepts.
     broker = await FakeBroker([b"\x20\x02\x00\x05"]).start()
-    cloud = RecordingCloud("127.0.0.1", broker.port)
+    cloud = RecordingCloud(f"127.0.0.1:{broker.port}")
     channel = LiveChannel(cloud, "42", lambda triples: None)
     task = asyncio.create_task(channel.run())
     for _ in range(100):

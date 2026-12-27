@@ -81,8 +81,8 @@ class Cloud:
         self._route_lock = asyncio.Lock()
         self._token = ""
         self._host = None
+        # Tests drive the live channel over plain sockets.
         self.secure = True
-        self.shard_port = 19974
 
     @property
     def token(self) -> str:

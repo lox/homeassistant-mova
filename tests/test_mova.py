@@ -2,6 +2,7 @@
 
 import json
 from io import BytesIO
+from typing import ClassVar
 from unittest.mock import patch
 from urllib.request import urlopen
 
@@ -201,9 +202,23 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             {"http": {"server_host": "127.0.0.1", "server_port": unused_tcp_port}},
         )
         await hass.async_start()
+
+        class StubLive:
+            # The real channel runs forever; the camera section's
+            # wait_background_tasks would never finish beside it.
+            instances: ClassVar[list] = []
+
+            def __init__(self, cloud, did, on_properties):
+                self.on_properties = on_properties
+                StubLive.instances.append(self)
+
+            async def run(self):
+                return  # the real client has its own suite; here it ends
+
         with (
             patch("custom_components.mova.cloud.BASE", str(server.make_url("/"))[:-1]),
             patch("custom_components.mova.load_headers", side_effect=dict),
+            patch("custom_components.mova.LiveChannel", StubLive),
         ):
             flow = hass.config_entries.flow
             result = await flow.async_init("mova", context={"source": "user"})
@@ -212,7 +227,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             assert result["errors"] == {"base": "invalid_auth"}
             assert not hass.config_entries.async_entries("mova")
             assert "private-vendor-message" not in caplog.text
-            print("401: invalid_auth, no entry")
+            print("401: invalid_auth, no entry", flush=True)
 
             for total, error, detail in [
                 ("1", "cannot_connect", "Sign-in: HTTP 429."),
@@ -228,7 +243,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 assert result["description_placeholders"] == {"detail": detail}
                 assert not hass.config_entries.async_entries("mova")
                 assert "private-vendor-message" not in caplog.text
-                print(error, detail)
+                print(error, detail, flush=True)
             total = "1"
             result = await flow.async_configure(fid, ACCOUNT)
             await hass.async_block_till_done()
@@ -279,7 +294,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                     hass.states.get(s.entity_id).state for s in (mower, battery)
                 )
                 assert actual == (activity, percent)
-                print(*actual)
+                print(*actual, flush=True)
 
             check("docked", "100")
             batch.pop("M_PATH.0")
@@ -361,6 +376,51 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 ]
                 * 4
             )
+
+            # A live push updates the entities without touching the poll:
+            # state, battery and the heartbeat's signals, with the same
+            # value checks the poll applies.
+            reads_before = len(reads)
+            StubLive.instances[0].on_properties(
+                [
+                    (2, 1, 1),
+                    (3, 1, 77),
+                    (
+                        1,
+                        1,
+                        [
+                            206,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            128,
+                            100,
+                            1,
+                            255,
+                            0,
+                            0,
+                            241,
+                            195,
+                            128,
+                            206,
+                        ],
+                    ),
+                    (2, 1, "not-an-int"),
+                ]
+            )
+            await hass.async_block_till_done()
+            check("mowing", "77")
+            assert sensors[prefix + "wi_fi_signal"] == "-61"
+            assert len(reads) == reads_before  # no cloud read happened
+            StubLive.instances[0].on_properties([(2, 1, "junk")])
+            await hass.async_block_till_done()
+            check("mowing", "77")  # junk values never reach the cache
 
             # Commands: start from docked, resume a paused task, pause, dock.
             async def call(domain, service, entity_id):

@@ -110,23 +110,33 @@ async def async_setup_entry(hass, entry):
     coordinator.did = entry.unique_id
 
     def on_properties(triples):
-        """Fold one push message into the coordinator's cached data."""
+        """Fold one push message into the coordinator's cached data.
+
+        Listeners are fired directly rather than through a data update, so
+        the scheduled poll keeps its rhythm and the map and app data stay
+        fresh while the mower is busy.
+        """
         data = dict(coordinator.data)
         for siid, piid, value in triples:
             if siid == 2 and piid == 1:
-                data["activity"] = value
+                if type(value) is int:
+                    data["activity"] = value
             elif siid == 3 and piid == 1:
                 if type(value) is int and 0 <= value <= 100:
                     data["battery"] = value
-            elif siid == 1 and piid == 1 and isinstance(value, list):
+            elif (
+                siid == 1
+                and piid == 1
+                and isinstance(value, list)
                 # The 20-byte heartbeat carries signals and battery health.
-                if len(value) == 20 and all(
-                    type(v) is int and 0 <= v <= 255 for v in value
-                ):
-                    for key, raw in zip(("wifi", "cellular"), value[17:19]):
-                        if raw > 128:
-                            data[key] = raw - 256
-        coordinator.async_set_updated_data(data)
+                and len(value) == 20
+                and all(type(v) is int and 0 <= v <= 255 for v in value)
+            ):
+                for key, raw in zip(("wifi", "cellular"), value[17:19]):
+                    if raw > 128:
+                        data[key] = raw - 256
+        coordinator.data = data
+        coordinator.async_update_listeners()
 
     live = LiveChannel(client, entry.unique_id, on_properties)
     coordinator.live = entry.async_create_background_task(

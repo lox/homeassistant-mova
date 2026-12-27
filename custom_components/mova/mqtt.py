@@ -12,15 +12,15 @@ import json
 import logging
 import random
 import ssl
-import string
 import struct
 from pathlib import Path
 
-from .cloud import CloudError
-
 _LOGGER = logging.getLogger(__name__)
 
+# The broker drops clients that send nothing within 1.5 x keepalive, so a
+# ping goes out on a fixed 25-second rhythm no matter how busy the line is.
 KEEPALIVE = 50
+PING_INTERVAL = 25
 # The vendor leaf omits Authority Key Identifier; strict mode rejects it.
 VENDOR_ROOT = Path(__file__).parent / "certs" / "vendor-root.pem"
 
@@ -72,6 +72,8 @@ def extract_publish(frame: bytes):
     while frame[offset] & 0x80:  # skip the remaining-length varint
         offset += 1
     offset += 1
+    if len(frame) < offset + 2:
+        raise MqttError("Truncated PUBLISH frame.")
     length = struct.unpack_from("!H", frame, offset)[0]
     start = offset + 2 + length
     # QoS 0 carries no packet identifier after the topic.
@@ -109,16 +111,16 @@ def decode_properties(payload: bytes):
 class LiveChannel:
     """Feed the coordinator from the vendor's status topic."""
 
-    def __init__(self, cloud, did, on_properties, on_state=None):
+    def __init__(self, cloud, did, on_properties):
         self._cloud = cloud
         self._did = did
         self._on_properties = on_properties
-        self._on_state = on_state
+        self._reader = None
+        self._writer = None
+        self._subscribed = False
 
     def _identity(self):
-        agent = "".join(
-            random.choice("ABCDEF") for _ in range(13)
-        )
+        agent = "".join(random.choice("ABCDEF") for _ in range(13))
         host = (self._cloud.shard_host or "broker").split(".")[0]
         return (
             f"/status/{self._did}/{self._cloud.uid}/mova.mower.g2584a/sg/",
@@ -149,19 +151,22 @@ class LiveChannel:
         """Connect, subscribe, and push properties until cancelled."""
         reconnect_delay = 1.0
         while True:
+            # A session that had subscribed was healthy; a fresh drop from
+            # one starts the backoff over instead of doubling forever.
+            was_subscribed = self._subscribed
+            self._subscribed = False
             try:
                 await self._session()
                 reconnect_delay = 1.0
             except asyncio.CancelledError:
                 self._close()
                 raise
-            except (OSError, MqttError, CloudError, asyncio.IncompleteReadError) as exc:
+            except BaseException as exc:  # noqa: BLE001 - reconnect anyway
                 self._close()
-                if self._on_state is not None:
-                    self._on_state(False)
-                _LOGGER.debug("Live channel down: %s; reconnecting", exc)
-                await asyncio.sleep(reconnect_delay)
-                reconnect_delay = min(reconnect_delay * 2, 300)
+                if not was_subscribed:
+                    _LOGGER.debug("Live channel down: %s; reconnecting", exc)
+                    await asyncio.sleep(reconnect_delay)
+                    reconnect_delay = min(reconnect_delay * 2, 300)
 
     def _close(self):
         if self._writer is not None:
@@ -171,16 +176,18 @@ class LiveChannel:
 
     async def _session(self):
         topic, client_id = self._identity()
-        ssl_context = self._ssl_context() if self._cloud.secure else None
+        host, _, port = (self._cloud.shard_host or "").rpartition(":")
+        if not port.isdigit():
+            host, port = self._cloud.shard_host or "", 19974
+        # Tests talk to plain sockets; the vendor broker always has TLS.
+        context = self._ssl_context() if self._cloud.secure else None
         self._reader, self._writer = await asyncio.open_connection(
-            self._cloud.shard_host, self._cloud.shard_port, ssl=ssl_context
+            host, int(port), ssl=context
         )
-        self._writer.write(
-            build_connect(client_id, self._cloud.uid, self._cloud.token)
-        )
+        self._writer.write(build_connect(client_id, self._cloud.uid, self._cloud.token))
         await self._writer.drain()
         reply = await self._read_frame()
-        if reply[0] >> 4 != 2 or reply[3] != 0:
+        if len(reply) < 4 or reply[0] >> 4 != 2 or reply[3] != 0:
             code = reply[3] if len(reply) > 3 else -1
             if code in (4, 5):
                 # The token rotated since sign-in; refresh and reconnect.
@@ -189,23 +196,30 @@ class LiveChannel:
         self._writer.write(build_subscribe(1, topic))
         await self._writer.drain()
         await self._read_frame()  # SUBACK
+        self._subscribed = True
         _LOGGER.debug("Live channel subscribed to %s", topic)
-        if self._on_state is not None:
-            self._on_state(True)
-        await self._pump()
-
-    async def _pump(self):
-        # Reads continuously; a quiet line still gets its pings sent and
-        # answered, which is all keepalive asks of a subscribe-only client.
-        while True:
+        pinger = asyncio.create_task(self._ping_loop())
+        try:
+            await self._pump()
+        finally:
+            pinger.cancel()
             try:
-                frame = await asyncio.wait_for(
-                    self._read_frame(), timeout=KEEPALIVE / 2
-                )
-            except TimeoutError:
+                await pinger
+            except asyncio.CancelledError:
+                pass
+
+    async def _ping_loop(self):
+        # A fixed rhythm keeps the broker from timing a busy session out;
+        # the read side never cancels half a frame this way either.
+        while True:
+            await asyncio.sleep(PING_INTERVAL)
+            if self._writer is not None:
                 self._writer.write(build_pingreq())
                 await self._writer.drain()
-                continue
+
+    async def _pump(self):
+        while True:
+            frame = await self._read_frame()
             payload = extract_publish(frame)
             if payload is not None:
                 triples = decode_properties(payload)

@@ -94,9 +94,10 @@ def test_identity_prefers_the_account_uid():
 
     cloud = RecordingCloud("127.0.0.1:1883")
     channel = LiveChannel(cloud, "42", lambda t: None)
-    topic, client_id = channel._identity()
+    topic, client_id, uid = channel._identity()
     assert "/status/42/u123/mova.mower.g2584a/sg/" == topic
     assert client_id.startswith("p_u123_")
+    assert uid == "u123"  # the CONNECT username matches the topic identity
 
 
 def test_build_connect_matches_the_app_shape():

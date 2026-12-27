@@ -130,6 +130,7 @@ class LiveChannel:
         return (
             f"/status/{self._did}/{uid}/{MODEL}/sg/",
             f"p_{uid}_{agent}_{host}",
+            uid,
         )
 
     async def _ssl_context(self):
@@ -187,7 +188,7 @@ class LiveChannel:
         self._reader = None
 
     async def _session(self):
-        topic, client_id = self._identity()
+        topic, client_id, uid = self._identity()
         host, _, port = (self._cloud.shard_host or "").rpartition(":")
         if not port.isdigit():
             host, port = self._cloud.shard_host or "", 19974
@@ -196,7 +197,7 @@ class LiveChannel:
         self._reader, self._writer = await asyncio.open_connection(
             host, int(port), ssl=context
         )
-        self._writer.write(build_connect(client_id, self._cloud.uid, self._cloud.token))
+        self._writer.write(build_connect(client_id, uid, self._cloud.token))
         await self._writer.drain()
         reply = await self._read_frame()
         if len(reply) < 4 or reply[0] >> 4 != 2 or reply[3] != 0:

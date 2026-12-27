@@ -99,11 +99,11 @@ class Cloud:
         self.expires = 0
         await self._login()
 
-    async def _post(self, path, **kwargs):
+    async def _post(self, path, headers=None, **kwargs):
         try:
             async with self.session.post(
                 BASE + path,
-                headers=self.headers,
+                headers=headers or self.headers,
                 allow_redirects=False,
                 timeout=ClientTimeout(total=20),
                 **kwargs,
@@ -128,11 +128,15 @@ class Cloud:
         return body
 
     async def _login(self):
-        self.headers["dreame-auth"] = "bearer"
+        # The login itself carries a bare bearer; the shared headers only
+        # move to the new token once it exists, so a concurrent request
+        # never borrows half a refresh.
+        headers = dict(self.headers, **{"dreame-auth": "bearer"})
         # MOVAhome's password grant uses a fixed suffix, as in homebridge-mova.
         digest = hashlib.md5((self.password + "RAylYC%fmSKp7%Tq").encode()).hexdigest()
         login = await self._post(
             "/dreame-auth/oauth/token",
+            headers=headers,
             data={
                 "grant_type": "password",
                 "scope": "all",

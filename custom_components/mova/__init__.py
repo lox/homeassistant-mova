@@ -128,8 +128,10 @@ async def async_setup_entry(hass, entry):
                 siid == 1
                 and piid == 1
                 and isinstance(value, list)
-                # The 20-byte heartbeat carries signals and battery health.
+                # The 20-byte heartbeat carries signals and battery health,
+                # framed like the poll reads it: CE at both ends.
                 and len(value) == 20
+                and value[0] == value[-1] == 206
                 and all(type(v) is int and 0 <= v <= 255 for v in value)
             ):
                 for key, raw in zip(("wifi", "cellular"), value[17:19]):

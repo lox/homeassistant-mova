@@ -151,22 +151,22 @@ class LiveChannel:
         """Connect, subscribe, and push properties until cancelled."""
         reconnect_delay = 1.0
         while True:
-            # A session that had subscribed was healthy; a fresh drop from
-            # one starts the backoff over instead of doubling forever.
+            # A session that had subscribed was healthy; its drop starts the
+            # backoff over, while failures after failures keep growing it.
             was_subscribed = self._subscribed
             self._subscribed = False
             try:
                 await self._session()
-                reconnect_delay = 1.0
             except asyncio.CancelledError:
                 self._close()
                 raise
             except BaseException as exc:  # noqa: BLE001 - reconnect anyway
                 self._close()
-                if not was_subscribed:
-                    _LOGGER.debug("Live channel down: %s; reconnecting", exc)
-                    await asyncio.sleep(reconnect_delay)
-                    reconnect_delay = min(reconnect_delay * 2, 300)
+                _LOGGER.debug("Live channel down: %s; reconnecting", exc)
+                if was_subscribed:
+                    reconnect_delay = 1.0
+                await asyncio.sleep(reconnect_delay)
+                reconnect_delay = min(reconnect_delay * 2, 300)
 
     def _close(self):
         if self._writer is not None:
@@ -195,7 +195,9 @@ class LiveChannel:
             raise MqttError(f"MQTT connection refused ({code}).")
         self._writer.write(build_subscribe(1, topic))
         await self._writer.drain()
-        await self._read_frame()  # SUBACK
+        suback = await self._read_frame()
+        if suback[0] >> 4 != 9 or suback[-1] == 0x80:
+            raise MqttError("MQTT subscription refused.")
         self._subscribed = True
         _LOGGER.debug("Live channel subscribed to %s", topic)
         pinger = asyncio.create_task(self._ping_loop())
@@ -219,7 +221,10 @@ class LiveChannel:
 
     async def _pump(self):
         while True:
-            frame = await self._read_frame()
+            # A quiet line beyond a keepalive window means the route is
+            # gone (router restart, NAT rebinding): drop and reconnect.
+            async with asyncio.timeout(KEEPALIVE + PING_INTERVAL):
+                frame = await self._read_frame()
             payload = extract_publish(frame)
             if payload is not None:
                 triples = decode_properties(payload)

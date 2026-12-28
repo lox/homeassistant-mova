@@ -262,20 +262,25 @@ async def test_normal_mqtt_hostname_check_still_applies():
 async def test_local_api_uses_private_root():
     from unittest.mock import patch
 
-    from custom_components.mova.cloud import Cloud, ssl_context
+    from custom_components.mova.cloud import Cloud, CloudError, ssl_context
 
-    with local_profile():
-        app = web.Application()
-        app.router.add_post("/", lambda request: web.json_response({"ok": True}))
-        server = TestServer(app, scheme="https")
-        await server.start_server(ssl=local_server_context())
-        try:
-            with patch("custom_components.mova.cloud.BASE", str(server.make_url("/").with_scheme("https"))[:-1]):
+    app = web.Application()
+    app.router.add_post("/", lambda request: web.json_response({"ok": True}))
+    server = TestServer(app, scheme="https")
+    await server.start_server(ssl=local_server_context())
+    try:
+        with patch("custom_components.mova.cloud.BASE", str(server.make_url("/").with_scheme("https"))[:-1]):
+            with local_profile():
                 async with ClientSession(connector=TCPConnector(ssl=ssl_context(local_cloud=True))) as session:
                     cloud = Cloud(session, {}, "fixture", "fixture", local_cloud=True)
                     assert await cloud._post("/") == {"ok": True}
-        finally:
-            await server.close()
+            # Outside the fixture patch, the test root is not MOVA's root.
+            async with ClientSession(connector=TCPConnector(ssl=ssl_context(local_cloud=True))) as session:
+                cloud = Cloud(session, {}, "fixture", "fixture", local_cloud=True)
+                with pytest.raises(CloudError, match="TLS connection failed"):
+                    await cloud._post("/")
+    finally:
+        await server.close()
 
 
 async def test_live_channel_delivers_pushes():

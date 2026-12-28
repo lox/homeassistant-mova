@@ -35,11 +35,16 @@ VENDOR_ROOT = Path(__file__).parent / "certs" / "vendor-root.pem"
 
 def ssl_context(local_cloud=False):
     """Vendor-chain verification, with the add-on's CN=client exception scoped to local mode."""
-    context = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
+    if local_cloud:
+        # No public CAs: the local endpoints use MOVA's private root, and
+        # hostname matching cannot work with the shared CN=client leaf.
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.check_hostname = False
+    else:
+        context = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
     context.verify_flags &= ~ssl.VERIFY_X509_STRICT
     context.load_verify_locations(cadata=VENDOR_ROOT.read_text())
-    if local_cloud:
-        context.check_hostname = False
     return context
 
 

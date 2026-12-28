@@ -228,6 +228,7 @@ def test_local_ssl_profile_scopes_hostname_exception():
     local = ssl_context(local_cloud=True)
     assert vendor.check_hostname is True and local.check_hostname is False
     assert vendor.verify_mode == local.verify_mode == ssl.CERT_REQUIRED
+    assert len(local.get_ca_certs()) == 1
     assert not vendor.verify_flags & ssl.VERIFY_X509_STRICT
     assert not local.verify_flags & ssl.VERIFY_X509_STRICT
 

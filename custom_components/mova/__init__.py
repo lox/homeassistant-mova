@@ -92,6 +92,9 @@ async def async_setup_entry(hass, entry):
     client = hass.data.setdefault(DOMAIN, {}).pop(entry.unique_id, None)
     if client is None:
         client = await make_client(hass, entry.data)
+    # Register before the first refresh so failed setup attempts close the
+    # dedicated local session when Home Assistant schedules a retry.
+    entry.async_on_unload(client.close)
 
     async def update():
         started = time.monotonic()
@@ -175,7 +178,6 @@ async def async_setup_entry(hass, entry):
         hass, live.run(), "mova live channel"
     )
     entry.runtime_data = coordinator
-    entry.async_on_unload(client.close)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
 

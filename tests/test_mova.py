@@ -4,7 +4,7 @@ import asyncio
 import json
 from io import BytesIO
 from typing import ClassVar
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.request import urlopen
 
 import pytest
@@ -13,7 +13,11 @@ from aiohttp.test_utils import TestServer
 from homeassistant import auth, bootstrap, config_entries, core, loader
 from homeassistant.components.image import async_get_image
 from homeassistant.components.lawn_mower import LawnMowerEntityFeature
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import (
+    ConfigEntryNotReady,
+    HomeAssistantError,
+    ServiceValidationError,
+)
 from homeassistant.setup import async_setup_component
 from PIL import Image
 
@@ -42,6 +46,36 @@ def reading(state, battery, code=0):
             ]
         },
     }
+
+
+@pytest.mark.asyncio
+async def test_failed_first_refresh_closes_local_client_on_unload():
+    """A retry after a failed first refresh must not retain its session."""
+    from custom_components.mova import async_setup_entry
+
+    hass = MagicMock()
+    hass.data = {}
+    entry = MagicMock()
+    entry.unique_id = "42"
+    entry.data = {}
+    client = MagicMock()
+    client.close = AsyncMock()
+    coordinator = MagicMock()
+    coordinator.live_overlay = {}
+    coordinator.async_config_entry_first_refresh = AsyncMock(
+        side_effect=ConfigEntryNotReady
+    )
+
+    with (
+        patch("custom_components.mova.make_client", AsyncMock(return_value=client)),
+        patch("custom_components.mova.DataUpdateCoordinator", return_value=coordinator),
+        pytest.raises(ConfigEntryNotReady),
+    ):
+        await async_setup_entry(hass, entry)
+
+    entry.async_on_unload.assert_called_once_with(client.close)
+    await entry.async_on_unload.call_args.args[0]()
+    client.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio

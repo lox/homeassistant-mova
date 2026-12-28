@@ -29,6 +29,14 @@ mise run test
 
 When upgrading, keep your generated headers and existing config entry. Charging and charged both appear as `docked`. A failed status request makes the device unavailable. Missing optional readings appear as `unknown` without hiding activity or battery.
 
+## Use the local cloud add-on
+
+Version 0.8.0 adds a **Use the local cloud add-on** option to setup and reauthentication. Enable it with [lox/dreame-mower-local-ha](https://github.com/lox/dreame-mower-local-ha) 0.6.10 or later, and keep the add-on's broker and API DNS records pointing at the Green. The integration keeps the same 22 entities and Backyard dashboard; the add-on's separately discovered entities can be disabled if duplicates are unwanted.
+
+Local mode uses the same private root as MOVA's cloud, pins the add-on's `CN=client` certificate, and disables hostname matching only for this profile. The normal cloud profile keeps hostname checks and the original broker leaf pin. API requests and MQTT subscriptions both use the local paths, while OAuth, identity, maps and Tencent video provisioning still relay to the vendor.
+
+Enable `commands` on the add-on before testing start/pause/dock or zones, and `camera` before testing the existing camera entity. `settings_write` is separate. This is not yet full offline operation: other API paths, Tencent IoT on TCP 8883 and STUN on UDP 20002 still use vendor services.
+
 ## Add the map card
 
 Edit a dashboard, select **Add card → Manual** and paste [mower-card.yaml](mower-card.yaml). Replace every example entity ID with the corresponding ID from the MOVA device if they differ. The Controls section lists one button per zone of this four-zone lawn; edit the list to match your own zones. The card uses built-in Home Assistant cards. Anyone who can view the map image can see the layout of your yard.

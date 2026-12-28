@@ -8,16 +8,20 @@ from homeassistant.exceptions import ConfigEntryError
 from . import DOMAIN, NAME, make_client
 from .cloud import CloudError, InventoryError, Rejected
 
-SCHEMA = probatio.Schema(
-    {
-        probatio.Required(CONF_EMAIL): str,
-        probatio.Required(probatio.Secret(CONF_PASSWORD)): str,
-    }
-)
+
+def schema(local_default=False):
+    return probatio.Schema(
+        {
+            probatio.Required(CONF_EMAIL): str,
+            probatio.Required(probatio.Secret(CONF_PASSWORD)): str,
+            probatio.Optional("local_cloud", default=local_default): bool,
+        }
+    )
 
 
 class MovaFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_reauth(self, entry_data):
+        self._local_default = entry_data.get("local_cloud", False)
         return await self.async_step_user()
 
     async def async_step_user(self, user_input=None):
@@ -50,7 +54,7 @@ class MovaFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_create_entry(title=NAME, data=user_input)
         return self.async_show_form(
             step_id="user",
-            data_schema=SCHEMA,
+            data_schema=schema(getattr(self, "_local_default", False)),
             errors=errors,
             description_placeholders={"detail": detail},
         )

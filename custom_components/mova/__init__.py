@@ -5,6 +5,7 @@ import logging
 import time
 from datetime import timedelta
 
+from aiohttp import ClientSession
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
 from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import (
@@ -21,7 +22,14 @@ from homeassistant.helpers.update_coordinator import (
     UpdateFailed,
 )
 
-from .cloud import Cloud, CloudError, Rejected, load_headers
+from .cloud import (
+    Cloud,
+    CloudError,
+    PinnedConnector,
+    Rejected,
+    load_headers,
+    ssl_context,
+)
 from .discovery import report
 from .map import render_map
 from .mqtt import LiveChannel
@@ -64,11 +72,15 @@ async def make_client(hass, data):
         headers = await hass.async_add_executor_job(load_headers)
     except (OSError, ValueError) as exc:
         raise ConfigEntryError("Prepare MOVA client headers before installing") from exc
+    local = data.get("local_cloud") is True
+    session = ClientSession(connector=PinnedConnector(ssl=ssl_context(local_cloud=True))) if local \
+        else async_get_clientsession(hass)
     return Cloud(
-        async_get_clientsession(hass),
+        session,
         headers,
         data[CONF_EMAIL].strip(),
         data[CONF_PASSWORD],
+        local_cloud=data.get("local_cloud", False),
     )
 
 

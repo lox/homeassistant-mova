@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import re
+import ssl
 import time
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from aiohttp import (
     ClientSession,
     ClientSSLError,
     ClientTimeout,
+    TCPConnector,
 )
 
 BASE = "https://sg.iot.mova-tech.com:13267"
@@ -28,9 +30,42 @@ ZONE_TASK = 102
 # Control.switchVideo, the app's camera on/off.
 CAMERA_TASK = 400
 
+LEAF_SHA256 = "4c0c54787c23cde27885dbf5fed6c30fc73d5b9a4f988587c483d017280b7a71"
+LOCAL_LEAF_SHA256 = "f4822505f27c5bb6dedbb7b406f8e239051411fbd0f593e4ca0423e98d654e89"
+VENDOR_ROOT = Path(__file__).parent / "certs" / "vendor-root.pem"
+
+
+def ssl_context(local_cloud=False):
+    """Vendor-chain verification, with the add-on's CN=client exception scoped to local mode."""
+    context = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
+    context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    context.load_verify_locations(cadata=VENDOR_ROOT.read_text())
+    if local_cloud:
+        context.check_hostname = False
+    return context
+
+
+def leaf_matches(transport, expected):
+    """True when a TLS transport's leaf has the exact expected DER SHA-256."""
+    if transport is None:
+        return False
+    der = transport.get_extra_info("ssl_object").getpeercert(binary_form=True)
+    return hashlib.sha256(der).hexdigest() == expected
+
 
 class CloudError(Exception):
     """MOVA is unreachable or returned an unusable response."""
+
+
+class PinnedConnector(TCPConnector):
+    """Require the local add-on's exact leaf before any request bytes are sent."""
+
+    async def _create_connection(self, req, traces, timeout):
+        connection = await super()._create_connection(req, traces, timeout)
+        if not leaf_matches(connection.transport, LOCAL_LEAF_SHA256):
+            connection.close()
+            raise CloudError("The local API certificate is not the pinned one.")
+        return connection
 
 
 class Rejected(CloudError):
@@ -66,12 +101,14 @@ def _find_text(value, keys):
 
 class Cloud:
     def __init__(
-        self, session: ClientSession, headers: dict, email: str, password: str
+        self, session: ClientSession, headers: dict, email: str, password: str, local_cloud=False
     ):
         self.session = session
         self.headers = headers
         self.email = email
         self.password = password
+        self.local_cloud = local_cloud is True
+        self._ssl = None
         self.expires = 0
         self.shard = None
         self.firmware = None
@@ -98,7 +135,11 @@ class Cloud:
         await self._login()
 
     async def _post(self, path, headers=None, **kwargs):
+        if self.local_cloud and self._ssl is None:
+            self._ssl = ssl_context(local_cloud=True)
         try:
+            if self.local_cloud:
+                kwargs["ssl"] = self._ssl
             async with self.session.post(
                 BASE + path,
                 headers=headers or self.headers,

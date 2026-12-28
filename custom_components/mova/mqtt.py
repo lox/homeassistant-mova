@@ -8,16 +8,13 @@ with Home Assistant's own MQTT integration.
 """
 
 import asyncio
-import hashlib
 import json
 import logging
 import random
-import ssl
 import struct
 import time
-from pathlib import Path
 
-from .cloud import MODEL
+from .cloud import LEAF_SHA256, LOCAL_LEAF_SHA256, MODEL, leaf_matches, ssl_context
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,9 +28,6 @@ MAX_FRAME = 1 << 24
 # flag rejects, so the chain check cannot stay strict; the broker's exact
 # server certificate is therefore pinned by digest, on top of the chain
 # and hostname checks, to close what relaxing strict would open.
-LEAF_SHA256 = "4c0c54787c23cde27885dbf5fed6c30fc73d5b9a4f988587c483d017280b7a71"
-# The vendor leaf omits Authority Key Identifier; strict mode rejects it.
-VENDOR_ROOT = Path(__file__).parent / "certs" / "vendor-root.pem"
 
 
 class MqttError(RuntimeError):
@@ -151,14 +145,7 @@ class LiveChannel:
         # Loading the trust stores blocks; build the context once, off the
         # event loop, and reuse it for every reconnect.
         if self._ssl is None:
-
-            def build():
-                context = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
-                context.verify_flags &= ~ssl.VERIFY_X509_STRICT
-                context.load_verify_locations(cadata=VENDOR_ROOT.read_text())
-                return context
-
-            self._ssl = await asyncio.to_thread(build)
+            self._ssl = await asyncio.to_thread(ssl_context, self._cloud.local_cloud)
         return self._ssl
 
     async def _read_frame(self) -> bytes:
@@ -237,10 +224,8 @@ class LiveChannel:
         # The pinned identity: only this exact server certificate is
         # accepted, so the relaxed strict flag cannot admit a substitute.
         if context is not None:
-            der = self._writer.transport.get_extra_info("ssl_object").getpeercert(
-                binary_form=True
-            )
-            if hashlib.sha256(der).hexdigest() != LEAF_SHA256:
+            expected = LOCAL_LEAF_SHA256 if self._cloud.local_cloud else LEAF_SHA256
+            if not leaf_matches(self._writer.transport, expected):
                 raise MqttError("The MQTT broker's certificate is not the pinned one.")
         self._writer.write(build_connect(client_id, uid, self._cloud.token))
         await self._writer.drain()

@@ -20,6 +20,11 @@ def schema(local_default=False):
 
 
 class MovaFlow(ConfigFlow, domain=DOMAIN):
+    @staticmethod
+    async def close_on_error(client):
+        if client and client.local_cloud:
+            await client.session.close()
+
     async def async_step_reauth(self, entry_data):
         self._local_default = entry_data.get("local_cloud", False)
         return await self.async_step_user()
@@ -27,17 +32,22 @@ class MovaFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input=None):
         errors = {}
         detail = ""
+        client = None
         if user_input is not None:
             try:
                 client = await make_client(self.hass, user_input)
                 did = await client.discover()
             except ConfigEntryError:
+                await self.close_on_error(client)
                 errors["base"] = "missing_headers"
             except Rejected:
+                await self.close_on_error(client)
                 errors["base"] = "invalid_auth"
             except InventoryError:
+                await self.close_on_error(client)
                 errors["base"] = "inventory"
             except CloudError as exc:
+                await self.close_on_error(client)
                 errors["base"] = "cannot_connect"
                 stage = "Device discovery" if client.expires else "Sign-in"
                 detail = f"{stage}: {exc}."

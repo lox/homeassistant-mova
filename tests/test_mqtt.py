@@ -206,10 +206,25 @@ class RecordingCloud:
 def local_server_context():
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(
-        Path("tests/fixtures/local-client-chain.pem"),
-        Path("tests/fixtures/local-client.key"),
+        Path("tests/fixtures/local-leaf.pem"),
+        Path("tests/fixtures/local-leaf.key"),
     )
     return context
+
+
+def local_pin():
+    return "e30a91966560afda128bb2d7002c0553c7c00c6b44cb9974f0868cb504ba09a5"
+
+
+def local_profile():
+    from contextlib import ExitStack
+    from unittest.mock import patch
+
+    stack = ExitStack()
+    stack.enter_context(patch("custom_components.mova.cloud.VENDOR_ROOT", Path("tests/fixtures/local-root.pem")))
+    stack.enter_context(patch("custom_components.mova.cloud.LOCAL_LEAF_SHA256", local_pin()))
+    stack.enter_context(patch("custom_components.mova.mqtt.LOCAL_LEAF_SHA256", local_pin()))
+    return stack
 
 
 def test_local_ssl_profile_scopes_hostname_exception():
@@ -224,28 +239,30 @@ def test_local_ssl_profile_scopes_hostname_exception():
 
 
 async def test_local_mqtt_accepts_client_certificate():
-    broker = await FakeBroker([]).start(local_server_context())
-    cloud = RecordingCloud(f"127.0.0.1:{broker.port}")
-    cloud.local_cloud = True
-    channel = LiveChannel(cloud, "42", lambda triples: None)
-    try:
-        await channel._handshake()
-        assert channel._subscribed
-    finally:
-        channel._close()
-        await broker.stop()
+    with local_profile():
+        broker = await FakeBroker([]).start(local_server_context())
+        cloud = RecordingCloud(f"127.0.0.1:{broker.port}")
+        cloud.local_cloud = True
+        channel = LiveChannel(cloud, "42", lambda triples: None)
+        try:
+            await channel._handshake()
+            assert channel._subscribed
+        finally:
+            channel._close()
+            await broker.stop()
 
 
 async def test_normal_mqtt_hostname_check_still_applies():
-    broker = await FakeBroker([]).start(local_server_context())
-    cloud = RecordingCloud(f"127.0.0.1:{broker.port}")
-    channel = LiveChannel(cloud, "42", lambda triples: None)
-    try:
-        with pytest.raises(ssl.SSLCertVerificationError):
-            await channel._handshake()
-    finally:
-        channel._close()
-        await broker.stop()
+    with local_profile():
+        broker = await FakeBroker([]).start(local_server_context())
+        cloud = RecordingCloud(f"127.0.0.1:{broker.port}")
+        channel = LiveChannel(cloud, "42", lambda triples: None)
+        try:
+            with pytest.raises(ssl.SSLCertVerificationError):
+                await channel._handshake()
+        finally:
+            channel._close()
+            await broker.stop()
 
 
 async def test_local_api_checks_leaf_pin():
@@ -258,22 +275,23 @@ async def test_local_api_checks_leaf_pin():
         ssl_context,
     )
 
-    app = web.Application()
-    app.router.add_post("/", lambda request: web.json_response({"ok": True}))
-    server = TestServer(app, scheme="https")
-    await server.start_server(ssl=local_server_context())
-    try:
-        with patch("custom_components.mova.cloud.BASE", str(server.make_url("/").with_scheme("https"))[:-1]):
-            async with ClientSession(connector=PinnedConnector(ssl=ssl_context(local_cloud=True))) as session:
-                cloud = Cloud(session, {}, "fixture", "fixture", local_cloud=True)
-                assert await cloud._post("/") == {"ok": True}
-                with patch("custom_components.mova.cloud.LOCAL_LEAF_SHA256", "0" * 64):
-                    async with ClientSession(connector=PinnedConnector(ssl=ssl_context(local_cloud=True))) as fresh:
-                        cloud = Cloud(fresh, {}, "fixture", "fixture", local_cloud=True)
-                        with pytest.raises(CloudError, match="pinned"):
-                            await cloud._post("/")
-    finally:
-        await server.close()
+    with local_profile():
+        app = web.Application()
+        app.router.add_post("/", lambda request: web.json_response({"ok": True}))
+        server = TestServer(app, scheme="https")
+        await server.start_server(ssl=local_server_context())
+        try:
+            with patch("custom_components.mova.cloud.BASE", str(server.make_url("/").with_scheme("https"))[:-1]):
+                async with ClientSession(connector=PinnedConnector(ssl=ssl_context(local_cloud=True))) as session:
+                    cloud = Cloud(session, {}, "fixture", "fixture", local_cloud=True)
+                    assert await cloud._post("/") == {"ok": True}
+                    with patch("custom_components.mova.cloud.LOCAL_LEAF_SHA256", "0" * 64):
+                        async with ClientSession(connector=PinnedConnector(ssl=ssl_context(local_cloud=True))) as fresh:
+                            cloud = Cloud(fresh, {}, "fixture", "fixture", local_cloud=True)
+                            with pytest.raises(CloudError, match="pinned"):
+                                await cloud._post("/")
+        finally:
+            await server.close()
 
 
 async def test_live_channel_delivers_pushes():

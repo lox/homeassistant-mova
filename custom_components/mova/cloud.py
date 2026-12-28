@@ -108,7 +108,6 @@ class Cloud:
         self.email = email
         self.password = password
         self.local_cloud = local_cloud is True
-        self._ssl = None
         self.expires = 0
         self.shard = None
         self.firmware = None
@@ -118,6 +117,11 @@ class Cloud:
         self._route_lock = asyncio.Lock()
         self._token = ""
         self._host = None
+
+    async def close(self):
+        """Close this client's dedicated local session; the shared HA session is left alone."""
+        if self.local_cloud:
+            await self.session.close()
 
     @property
     def token(self) -> str:
@@ -135,11 +139,7 @@ class Cloud:
         await self._login()
 
     async def _post(self, path, headers=None, **kwargs):
-        if self.local_cloud and self._ssl is None:
-            self._ssl = ssl_context(local_cloud=True)
         try:
-            if self.local_cloud:
-                kwargs["ssl"] = self._ssl
             async with self.session.post(
                 BASE + path,
                 headers=headers or self.headers,

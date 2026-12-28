@@ -82,7 +82,6 @@ async def test_failed_first_refresh_closes_local_client_on_unload():
 async def test_make_client_builds_dedicated_local_session(tmp_path):
     """Exercise HA's real setup path, not just a directly built ClientSession."""
     from custom_components.mova import make_client
-    from custom_components.mova.cloud import PinnedConnector
 
     hass = core.HomeAssistant(str(tmp_path))
     loader.async_setup(hass)
@@ -101,7 +100,7 @@ async def test_make_client_builds_dedicated_local_session(tmp_path):
                 },
             )
         assert client.local_cloud is True
-        assert isinstance(client.session.connector, PinnedConnector)
+        assert isinstance(client.session.connector, TCPConnector)
     finally:
         if client is not None:
             await client.close()
@@ -748,11 +747,10 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 "mova",
                 context={"source": "reconfigure", "entry_id": entry.entry_id},
             )
-            with patch("custom_components.mova.PinnedConnector", TCPConnector):
-                result = await flow.async_configure(
-                    result["flow_id"], dict(ACCOUNT, local_cloud=True)
-                )
-                await hass.async_block_till_done()
+            result = await flow.async_configure(
+                result["flow_id"], dict(ACCOUNT, local_cloud=True)
+            )
+            await hass.async_block_till_done()
             assert result["reason"] == "reconfigure_successful"
             assert entry.data["local_cloud"] is True
             assert hass.config_entries.async_get_entry(entry.entry_id) is entry
@@ -770,9 +768,8 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             (reauth,) = flow.async_progress_by_handler("mova")
             assert reauth["context"]["source"] == "reauth"
             serve[0] = lambda: web.json_response(reading(3, 51))
-            with patch("custom_components.mova.PinnedConnector", TCPConnector):
-                result = await flow.async_configure(reauth["flow_id"], ACCOUNT)
-                await hass.async_block_till_done()
+            result = await flow.async_configure(reauth["flow_id"], ACCOUNT)
+            await hass.async_block_till_done()
             assert result["reason"] == "reauth_successful"
             assert len(logins) == 7
             check("paused", "51")

@@ -14,7 +14,7 @@ import random
 import struct
 import time
 
-from .cloud import LEAF_SHA256, LOCAL_LEAF_SHA256, MODEL, leaf_matches, ssl_context
+from .cloud import LEAF_SHA256, MODEL, leaf_matches, ssl_context
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -221,12 +221,15 @@ class LiveChannel:
         self._reader, self._writer = await asyncio.open_connection(
             host, int(port), ssl=context
         )
-        # The pinned identity: only this exact server certificate is
-        # accepted, so the relaxed strict flag cannot admit a substitute.
-        if context is not None:
-            expected = LOCAL_LEAF_SHA256 if self._cloud.local_cloud else LEAF_SHA256
-            if not leaf_matches(self._writer.transport, expected):
-                raise MqttError("The MQTT broker's certificate is not the pinned one.")
+        # The normal vendor broker keeps its exact leaf pin. The local
+        # add-on uses the shared app certificate, so root verification is
+        # sufficient there without pinning one shared leaf forever.
+        if (
+            context is not None
+            and not self._cloud.local_cloud
+            and not leaf_matches(self._writer.transport, LEAF_SHA256)
+        ):
+            raise MqttError("The MQTT broker's certificate is not the pinned one.")
         self._writer.write(build_connect(client_id, uid, self._cloud.token))
         await self._writer.drain()
         reply = await self._read_frame()

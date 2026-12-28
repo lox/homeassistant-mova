@@ -14,7 +14,6 @@ from aiohttp import (
     ClientSession,
     ClientSSLError,
     ClientTimeout,
-    TCPConnector,
 )
 
 BASE = "https://sg.iot.mova-tech.com:13267"
@@ -31,7 +30,6 @@ ZONE_TASK = 102
 CAMERA_TASK = 400
 
 LEAF_SHA256 = "4c0c54787c23cde27885dbf5fed6c30fc73d5b9a4f988587c483d017280b7a71"
-LOCAL_LEAF_SHA256 = "f4822505f27c5bb6dedbb7b406f8e239051411fbd0f593e4ca0423e98d654e89"
 VENDOR_ROOT = Path(__file__).parent / "certs" / "vendor-root.pem"
 
 
@@ -55,17 +53,6 @@ def leaf_matches(transport, expected):
 
 class CloudError(Exception):
     """MOVA is unreachable or returned an unusable response."""
-
-
-class PinnedConnector(TCPConnector):
-    """Require the local add-on's exact leaf before any request bytes are sent."""
-
-    async def _create_connection(self, req, traces, timeout):
-        connection = await super()._create_connection(req, traces, timeout)
-        if not leaf_matches(connection.transport, LOCAL_LEAF_SHA256):
-            connection.close()
-            raise CloudError("The local API certificate is not the pinned one.")
-        return connection
 
 
 class Rejected(CloudError):

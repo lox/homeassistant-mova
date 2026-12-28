@@ -22,7 +22,8 @@
     "abort": {
       "already_configured": "This mower is already configured.",
       "unique_id_mismatch": "Sign in to the account for the original mower.",
-      "reauth_successful": "Signed in again."
+      "reauth_successful": "Signed in again.",
+      "reconfigure_successful": "Settings updated."
     }
   }
 }

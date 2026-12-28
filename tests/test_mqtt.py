@@ -7,7 +7,7 @@ import struct
 from pathlib import Path
 
 import pytest
-from aiohttp import ClientSession, web
+from aiohttp import ClientSession, TCPConnector, web
 from aiohttp.test_utils import TestServer
 
 from custom_components.mova.mqtt import (
@@ -212,18 +212,12 @@ def local_server_context():
     return context
 
 
-def local_pin():
-    return "e30a91966560afda128bb2d7002c0553c7c00c6b44cb9974f0868cb504ba09a5"
-
-
 def local_profile():
     from contextlib import ExitStack
     from unittest.mock import patch
 
     stack = ExitStack()
     stack.enter_context(patch("custom_components.mova.cloud.VENDOR_ROOT", Path("tests/fixtures/local-root.pem")))
-    stack.enter_context(patch("custom_components.mova.cloud.LOCAL_LEAF_SHA256", local_pin()))
-    stack.enter_context(patch("custom_components.mova.mqtt.LOCAL_LEAF_SHA256", local_pin()))
     return stack
 
 
@@ -265,15 +259,10 @@ async def test_normal_mqtt_hostname_check_still_applies():
             await broker.stop()
 
 
-async def test_local_api_checks_leaf_pin():
+async def test_local_api_uses_private_root():
     from unittest.mock import patch
 
-    from custom_components.mova.cloud import (
-        Cloud,
-        CloudError,
-        PinnedConnector,
-        ssl_context,
-    )
+    from custom_components.mova.cloud import Cloud, ssl_context
 
     with local_profile():
         app = web.Application()
@@ -282,14 +271,9 @@ async def test_local_api_checks_leaf_pin():
         await server.start_server(ssl=local_server_context())
         try:
             with patch("custom_components.mova.cloud.BASE", str(server.make_url("/").with_scheme("https"))[:-1]):
-                async with ClientSession(connector=PinnedConnector(ssl=ssl_context(local_cloud=True))) as session:
+                async with ClientSession(connector=TCPConnector(ssl=ssl_context(local_cloud=True))) as session:
                     cloud = Cloud(session, {}, "fixture", "fixture", local_cloud=True)
                     assert await cloud._post("/") == {"ok": True}
-                    with patch("custom_components.mova.cloud.LOCAL_LEAF_SHA256", "0" * 64):
-                        async with ClientSession(connector=PinnedConnector(ssl=ssl_context(local_cloud=True))) as fresh:
-                            cloud = Cloud(fresh, {}, "fixture", "fixture", local_cloud=True)
-                            with pytest.raises(CloudError, match="pinned"):
-                                await cloud._post("/")
         finally:
             await server.close()
 

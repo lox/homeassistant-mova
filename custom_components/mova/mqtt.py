@@ -53,7 +53,9 @@ def _utf8(value: str) -> bytes:
 
 def build_connect(client_id: str, username: str, password: str) -> bytes:
     """MQTT 3.1.1 CONNECT with clean session and the account credentials."""
-    payload = _utf8("MQTT") + bytes([4, 0x02]) + struct.pack("!H", KEEPALIVE)
+    # Clean session, username and password flags. Without the last two,
+    # strict brokers treat the credential fields as trailing bytes.
+    payload = _utf8("MQTT") + bytes([4, 0xC2]) + struct.pack("!H", KEEPALIVE)
     payload += _utf8(client_id)
     payload += _utf8(username) + _utf8(password)
     return bytes([0x10]) + _varint(len(payload)) + payload

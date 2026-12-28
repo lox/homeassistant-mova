@@ -107,6 +107,7 @@ def test_identity_prefers_the_account_uid():
 def test_build_connect_matches_the_app_shape():
     packet = build_connect("p_u_ABC_20000", "u", "tok")
     assert packet[0] >> 4 == 1
+    assert packet[9] == 0xC2  # clean session, username and password
     assert b"p_u_ABC_20000" in packet
     assert packet[-3:] == b"tok"[:3] or b"tok" in packet
 

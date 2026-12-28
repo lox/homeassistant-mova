@@ -5,6 +5,7 @@ import logging
 import time
 from datetime import timedelta
 
+from aiohttp import ClientSession
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
 from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import (
@@ -12,10 +13,7 @@ from homeassistant.exceptions import (
     ConfigEntryError,
     ServiceValidationError,
 )
-from homeassistant.helpers.aiohttp_client import (
-    async_create_clientsession,
-    async_get_clientsession,
-)
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.update_coordinator import (
@@ -74,10 +72,11 @@ async def make_client(hass, data):
         headers = await hass.async_add_executor_job(load_headers)
     except (OSError, ValueError) as exc:
         raise ConfigEntryError("Prepare MOVA client headers before installing") from exc
-    local = data.get("local_cloud") is True
-    session = async_create_clientsession(hass, connector=PinnedConnector(
-        ssl=await hass.async_add_executor_job(ssl_context, True)
-    )) if local else async_get_clientsession(hass)
+    if data.get("local_cloud") is True:
+        context = await hass.async_add_executor_job(ssl_context, True)
+        session = ClientSession(connector=PinnedConnector(ssl=context))
+    else:
+        session = async_get_clientsession(hass)
     return Cloud(
         session,
         headers,

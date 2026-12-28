@@ -20,11 +20,6 @@ def schema(local_default=False):
 
 
 class MovaFlow(ConfigFlow, domain=DOMAIN):
-    @staticmethod
-    async def close_on_error(client):
-        if client and client.local_cloud:
-            await client.session.close()
-
     async def async_step_reauth(self, entry_data):
         self._local_default = entry_data.get("local_cloud", False)
         return await self.async_step_user()
@@ -33,35 +28,38 @@ class MovaFlow(ConfigFlow, domain=DOMAIN):
         errors = {}
         detail = ""
         client = None
+        handed_off = False
         if user_input is not None:
             try:
-                client = await make_client(self.hass, user_input)
-                did = await client.discover()
-            except ConfigEntryError:
-                await self.close_on_error(client)
-                errors["base"] = "missing_headers"
-            except Rejected:
-                await self.close_on_error(client)
-                errors["base"] = "invalid_auth"
-            except InventoryError:
-                await self.close_on_error(client)
-                errors["base"] = "inventory"
-            except CloudError as exc:
-                await self.close_on_error(client)
-                errors["base"] = "cannot_connect"
-                stage = "Device discovery" if client.expires else "Sign-in"
-                detail = f"{stage}: {exc}."
-            else:
-                await self.async_set_unique_id(did)
-                if self.source == SOURCE_REAUTH:
-                    self._abort_if_unique_id_mismatch()
+                try:
+                    client = await make_client(self.hass, user_input)
+                    did = await client.discover()
+                except ConfigEntryError:
+                    errors["base"] = "missing_headers"
+                except Rejected:
+                    errors["base"] = "invalid_auth"
+                except InventoryError:
+                    errors["base"] = "inventory"
+                except CloudError as exc:
+                    errors["base"] = "cannot_connect"
+                    stage = "Device discovery" if client.expires else "Sign-in"
+                    detail = f"{stage}: {exc}."
+                else:
+                    await self.async_set_unique_id(did)
+                    if self.source == SOURCE_REAUTH:
+                        self._abort_if_unique_id_mismatch()
+                        self.hass.data.setdefault(DOMAIN, {})[did] = client
+                        handed_off = True
+                        return self.async_update_reload_and_abort(
+                            self._get_reauth_entry(), data=user_input
+                        )
+                    self._abort_if_unique_id_configured()
                     self.hass.data.setdefault(DOMAIN, {})[did] = client
-                    return self.async_update_reload_and_abort(
-                        self._get_reauth_entry(), data=user_input
-                    )
-                self._abort_if_unique_id_configured()
-                self.hass.data.setdefault(DOMAIN, {})[did] = client
-                return self.async_create_entry(title=NAME, data=user_input)
+                    handed_off = True
+                    return self.async_create_entry(title=NAME, data=user_input)
+            finally:
+                if client is not None and not handed_off:
+                    await client.close()
         return self.async_show_form(
             step_id="user",
             data_schema=schema(getattr(self, "_local_default", False)),

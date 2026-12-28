@@ -79,6 +79,36 @@ async def test_failed_first_refresh_closes_local_client_on_unload():
 
 
 @pytest.mark.asyncio
+async def test_make_client_builds_dedicated_local_session(tmp_path):
+    """Exercise HA's real setup path, not just a directly built ClientSession."""
+    from custom_components.mova import make_client
+    from custom_components.mova.cloud import PinnedConnector
+
+    hass = core.HomeAssistant(str(tmp_path))
+    loader.async_setup(hass)
+    hass.config.skip_pip = True
+    hass.config_entries = config_entries.ConfigEntries(hass, {})
+    assert await async_setup_component(hass, "network", {})
+    client = None
+    try:
+        with patch("custom_components.mova.load_headers", side_effect=dict):
+            client = await make_client(
+                hass,
+                {
+                    "email": "test+au@example.invalid",
+                    "password": "fixture-only",
+                    "local_cloud": True,
+                },
+            )
+        assert client.local_cloud is True
+        assert isinstance(client.session.connector, PinnedConnector)
+    finally:
+        if client is not None:
+            await client.close()
+        await hass.async_stop()
+
+
+@pytest.mark.asyncio
 async def test_mower(tmp_path, caplog, unused_tcp_port):
     logins = []
     reads = []

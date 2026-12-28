@@ -2,9 +2,13 @@
 
 import asyncio
 import json
+import ssl
 import struct
+from pathlib import Path
 
 import pytest
+from aiohttp import ClientSession, TCPConnector, web
+from aiohttp.test_utils import TestServer
 
 from custom_components.mova.mqtt import (
     LiveChannel,
@@ -103,6 +107,7 @@ def test_identity_prefers_the_account_uid():
 def test_build_connect_matches_the_app_shape():
     packet = build_connect("p_u_ABC_20000", "u", "tok")
     assert packet[0] >> 4 == 1
+    assert packet[9] == 0xC2  # clean session, username and password
     assert b"p_u_ABC_20000" in packet
     assert packet[-3:] == b"tok"[:3] or b"tok" in packet
 
@@ -142,8 +147,8 @@ class FakeBroker:
         self.server = None
         self.port = None
 
-    async def start(self):
-        self.server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
+    async def start(self, ssl_context=None):
+        self.server = await asyncio.start_server(self._serve, "127.0.0.1", 0, ssl=ssl_context)
         self.port = self.server.sockets[0].getsockname()[1]
         return self
 
@@ -192,10 +197,92 @@ class RecordingCloud:
         self.account_uid = "u123"
         self.token = "tok1"
         self.refreshed = 0
+        self.local_cloud = False
 
     async def refresh(self):
         self.refreshed += 1
         self.token = "tok2"
+
+
+def local_server_context():
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(
+        Path("tests/fixtures/local-leaf.pem"),
+        Path("tests/fixtures/local-leaf.key"),
+    )
+    return context
+
+
+def local_profile():
+    from contextlib import ExitStack
+    from unittest.mock import patch
+
+    stack = ExitStack()
+    stack.enter_context(patch("custom_components.mova.cloud.VENDOR_ROOT", Path("tests/fixtures/local-root.pem")))
+    return stack
+
+
+def test_local_ssl_profile_scopes_hostname_exception():
+    from custom_components.mova.cloud import ssl_context
+
+    vendor = ssl_context()
+    local = ssl_context(local_cloud=True)
+    assert vendor.check_hostname is True and local.check_hostname is False
+    assert vendor.verify_mode == local.verify_mode == ssl.CERT_REQUIRED
+    assert len(local.get_ca_certs()) == 1
+    assert not vendor.verify_flags & ssl.VERIFY_X509_STRICT
+    assert not local.verify_flags & ssl.VERIFY_X509_STRICT
+
+
+async def test_local_mqtt_accepts_client_certificate():
+    with local_profile():
+        broker = await FakeBroker([]).start(local_server_context())
+        cloud = RecordingCloud(f"127.0.0.1:{broker.port}")
+        cloud.local_cloud = True
+        channel = LiveChannel(cloud, "42", lambda triples: None)
+        try:
+            await channel._handshake()
+            assert channel._subscribed
+        finally:
+            channel._close()
+            await broker.stop()
+
+
+async def test_normal_mqtt_hostname_check_still_applies():
+    with local_profile():
+        broker = await FakeBroker([]).start(local_server_context())
+        cloud = RecordingCloud(f"127.0.0.1:{broker.port}")
+        channel = LiveChannel(cloud, "42", lambda triples: None)
+        try:
+            with pytest.raises(ssl.SSLCertVerificationError):
+                await channel._handshake()
+        finally:
+            channel._close()
+            await broker.stop()
+
+
+async def test_local_api_uses_private_root():
+    from unittest.mock import patch
+
+    from custom_components.mova.cloud import Cloud, CloudError, ssl_context
+
+    app = web.Application()
+    app.router.add_post("/", lambda request: web.json_response({"ok": True}))
+    server = TestServer(app, scheme="https")
+    await server.start_server(ssl=local_server_context())
+    try:
+        with patch("custom_components.mova.cloud.BASE", str(server.make_url("/").with_scheme("https"))[:-1]):
+            with local_profile():
+                async with ClientSession(connector=TCPConnector(ssl=ssl_context(local_cloud=True))) as session:
+                    cloud = Cloud(session, {}, "fixture", "fixture", local_cloud=True)
+                    assert await cloud._post("/") == {"ok": True}
+            # Outside the fixture patch, the test root is not MOVA's root.
+            async with ClientSession(connector=TCPConnector(ssl=ssl_context(local_cloud=True))) as session:
+                cloud = Cloud(session, {}, "fixture", "fixture", local_cloud=True)
+                with pytest.raises(CloudError, match="TLS connection failed"):
+                    await cloud._post("/")
+    finally:
+        await server.close()
 
 
 async def test_live_channel_delivers_pushes():

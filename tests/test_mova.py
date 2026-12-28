@@ -4,16 +4,20 @@ import asyncio
 import json
 from io import BytesIO
 from typing import ClassVar
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.request import urlopen
 
 import pytest
-from aiohttp import web
+from aiohttp import TCPConnector, web
 from aiohttp.test_utils import TestServer
 from homeassistant import auth, bootstrap, config_entries, core, loader
 from homeassistant.components.image import async_get_image
 from homeassistant.components.lawn_mower import LawnMowerEntityFeature
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import (
+    ConfigEntryNotReady,
+    HomeAssistantError,
+    ServiceValidationError,
+)
 from homeassistant.setup import async_setup_component
 from PIL import Image
 
@@ -42,6 +46,65 @@ def reading(state, battery, code=0):
             ]
         },
     }
+
+
+@pytest.mark.asyncio
+async def test_failed_first_refresh_closes_local_client_on_unload():
+    """A retry after a failed first refresh must not retain its session."""
+    from custom_components.mova import async_setup_entry
+
+    hass = MagicMock()
+    hass.data = {}
+    entry = MagicMock()
+    entry.unique_id = "42"
+    entry.data = {}
+    client = MagicMock()
+    client.close = AsyncMock()
+    coordinator = MagicMock()
+    coordinator.live_overlay = {}
+    coordinator.async_config_entry_first_refresh = AsyncMock(
+        side_effect=ConfigEntryNotReady
+    )
+
+    with (
+        patch("custom_components.mova.make_client", AsyncMock(return_value=client)),
+        patch("custom_components.mova.DataUpdateCoordinator", return_value=coordinator),
+        pytest.raises(ConfigEntryNotReady),
+    ):
+        await async_setup_entry(hass, entry)
+
+    entry.async_on_unload.assert_called_once_with(client.close)
+    await entry.async_on_unload.call_args.args[0]()
+    client.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_make_client_builds_dedicated_local_session(tmp_path):
+    """Exercise HA's real setup path, not just a directly built ClientSession."""
+    from custom_components.mova import make_client
+
+    hass = core.HomeAssistant(str(tmp_path))
+    loader.async_setup(hass)
+    hass.config.skip_pip = True
+    hass.config_entries = config_entries.ConfigEntries(hass, {})
+    assert await async_setup_component(hass, "network", {})
+    client = None
+    try:
+        with patch("custom_components.mova.load_headers", side_effect=dict):
+            client = await make_client(
+                hass,
+                {
+                    "email": "test+au@example.invalid",
+                    "password": "fixture-only",
+                    "local_cloud": True,
+                },
+            )
+        assert client.local_cloud is True
+        assert isinstance(client.session.connector, TCPConnector)
+    finally:
+        if client is not None:
+            await client.close()
+        await hass.async_stop()
 
 
 @pytest.mark.asyncio
@@ -670,17 +733,45 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 "The mower is not publishing its camera"
             )
 
+            # Reconfigure moves the existing entry to local mode without
+            # replacing its registry entities or their dashboard IDs.
+            from homeassistant.helpers import entity_registry as er
+
+            registry = er.async_get(hass)
+            entity_ids = {
+                item.entity_id
+                for item in registry.entities.values()
+                if item.config_entry_id == entry.entry_id
+            }
+            result = await flow.async_init(
+                "mova",
+                context={"source": "reconfigure", "entry_id": entry.entry_id},
+            )
+            result = await flow.async_configure(
+                result["flow_id"], dict(ACCOUNT, local_cloud=True)
+            )
+            await hass.async_block_till_done()
+            assert result["reason"] == "reconfigure_successful"
+            assert entry.data["local_cloud"] is True
+            assert hass.config_entries.async_get_entry(entry.entry_id) is entry
+            assert entity_ids == {
+                item.entity_id
+                for item in registry.entities.values()
+                if item.config_entry_id == entry.entry_id
+            }
+            assert entry.state is config_entries.ConfigEntryState.LOADED
+
             serve[0] = lambda: web.Response(status=401)
             await entry.runtime_data.async_refresh()
             await hass.async_block_till_done()
-            assert len(logins) == 5
+            assert len(logins) == 6
             (reauth,) = flow.async_progress_by_handler("mova")
             assert reauth["context"]["source"] == "reauth"
             serve[0] = lambda: web.json_response(reading(3, 51))
             result = await flow.async_configure(reauth["flow_id"], ACCOUNT)
-            assert result["reason"] == "reauth_successful"
             await hass.async_block_till_done()
-            assert len(logins) == 6
+            assert result["reason"] == "reauth_successful"
+            assert len(logins) == 7
             check("paused", "51")
             await hass.config_entries.async_unload(entry.entry_id)
             assert entry.state is config_entries.ConfigEntryState.NOT_LOADED

@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import re
+import ssl
 import time
 from pathlib import Path
 
@@ -27,6 +28,32 @@ ZONE_TASK = 102
 
 # Control.switchVideo, the app's camera on/off.
 CAMERA_TASK = 400
+
+LEAF_SHA256 = "4c0c54787c23cde27885dbf5fed6c30fc73d5b9a4f988587c483d017280b7a71"
+VENDOR_ROOT = Path(__file__).parent / "certs" / "vendor-root.pem"
+
+
+def ssl_context(local_cloud=False):
+    """Vendor-chain verification, with the add-on's CN=client exception scoped to local mode."""
+    if local_cloud:
+        # No public CAs: the local endpoints use MOVA's private root, and
+        # hostname matching cannot work with the shared CN=client leaf.
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.check_hostname = False
+    else:
+        context = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
+    context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    context.load_verify_locations(cadata=VENDOR_ROOT.read_text())
+    return context
+
+
+def leaf_matches(transport, expected):
+    """True when a TLS transport's leaf has the exact expected DER SHA-256."""
+    if transport is None:
+        return False
+    der = transport.get_extra_info("ssl_object").getpeercert(binary_form=True)
+    return hashlib.sha256(der).hexdigest() == expected
 
 
 class CloudError(Exception):
@@ -66,12 +93,13 @@ def _find_text(value, keys):
 
 class Cloud:
     def __init__(
-        self, session: ClientSession, headers: dict, email: str, password: str
+        self, session: ClientSession, headers: dict, email: str, password: str, local_cloud=False
     ):
         self.session = session
         self.headers = headers
         self.email = email
         self.password = password
+        self.local_cloud = local_cloud is True
         self.expires = 0
         self.shard = None
         self.firmware = None
@@ -81,6 +109,11 @@ class Cloud:
         self._route_lock = asyncio.Lock()
         self._token = ""
         self._host = None
+
+    async def close(self):
+        """Close this client's dedicated local session; the shared HA session is left alone."""
+        if self.local_cloud:
+            await self.session.close()
 
     @property
     def token(self) -> str:

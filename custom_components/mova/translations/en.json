@@ -10,7 +10,7 @@
       "user": {
         "title": "Sign in to MOVAhome",
         "description": "For Australian accounts on the Singapore server. Home Assistant stores your credentials to refresh mower activity and battery.\n\n{detail}",
-        "data": {"email": "Email", "password": "Password"}
+        "data": {"email": "Email", "password": "Password", "local_cloud": "Use the local cloud add-on"}
       }
     },
     "error": {
@@ -22,7 +22,8 @@
     "abort": {
       "already_configured": "This mower is already configured.",
       "unique_id_mismatch": "Sign in to the account for the original mower.",
-      "reauth_successful": "Signed in again."
+      "reauth_successful": "Signed in again.",
+      "reconfigure_successful": "Settings updated."
     }
   }
 }

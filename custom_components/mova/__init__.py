@@ -5,6 +5,7 @@ import logging
 import time
 from datetime import timedelta
 
+from aiohttp import ClientSession, TCPConnector
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
 from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import (
@@ -21,7 +22,13 @@ from homeassistant.helpers.update_coordinator import (
     UpdateFailed,
 )
 
-from .cloud import Cloud, CloudError, Rejected, load_headers
+from .cloud import (
+    Cloud,
+    CloudError,
+    Rejected,
+    load_headers,
+    ssl_context,
+)
 from .discovery import report
 from .map import render_map
 from .mqtt import LiveChannel
@@ -64,11 +71,17 @@ async def make_client(hass, data):
         headers = await hass.async_add_executor_job(load_headers)
     except (OSError, ValueError) as exc:
         raise ConfigEntryError("Prepare MOVA client headers before installing") from exc
+    if data.get("local_cloud") is True:
+        context = await hass.async_add_executor_job(ssl_context, True)
+        session = ClientSession(connector=TCPConnector(ssl=context))
+    else:
+        session = async_get_clientsession(hass)
     return Cloud(
-        async_get_clientsession(hass),
+        session,
         headers,
         data[CONF_EMAIL].strip(),
         data[CONF_PASSWORD],
+        local_cloud=data.get("local_cloud", False),
     )
 
 
@@ -77,6 +90,9 @@ async def async_setup_entry(hass, entry):
     client = hass.data.setdefault(DOMAIN, {}).pop(entry.unique_id, None)
     if client is None:
         client = await make_client(hass, entry.data)
+    # Register before the first refresh so failed setup attempts close the
+    # dedicated local session when Home Assistant schedules a retry.
+    entry.async_on_unload(client.close)
 
     async def update():
         started = time.monotonic()

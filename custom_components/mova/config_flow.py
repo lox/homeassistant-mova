@@ -1,7 +1,7 @@
 """Set up one Australian MOVAhome mower."""
 
 import probatio
-from homeassistant.config_entries import SOURCE_REAUTH, ConfigFlow
+from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_RECONFIGURE, ConfigFlow
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.exceptions import ConfigEntryError
 
@@ -22,6 +22,11 @@ def schema(local_default=False):
 class MovaFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_reauth(self, entry_data):
         self._local_default = entry_data.get("local_cloud", False)
+        return await self.async_step_user()
+
+    async def async_step_reconfigure(self, entry_data):
+        entry = self._get_reconfigure_entry()
+        self._local_default = entry.data.get("local_cloud", False)
         return await self.async_step_user()
 
     async def async_step_user(self, user_input=None):
@@ -46,12 +51,17 @@ class MovaFlow(ConfigFlow, domain=DOMAIN):
                     detail = f"{stage}: {exc}."
                 else:
                     await self.async_set_unique_id(did)
-                    if self.source == SOURCE_REAUTH:
+                    if self.source in (SOURCE_REAUTH, SOURCE_RECONFIGURE):
                         self._abort_if_unique_id_mismatch()
+                        entry = (
+                            self._get_reauth_entry()
+                            if self.source == SOURCE_REAUTH
+                            else self._get_reconfigure_entry()
+                        )
                         self.hass.data.setdefault(DOMAIN, {})[did] = client
                         handed_off = True
                         return self.async_update_reload_and_abort(
-                            self._get_reauth_entry(), data=user_input
+                            entry, data=user_input
                         )
                     self._abort_if_unique_id_configured()
                     self.hass.data.setdefault(DOMAIN, {})[did] = client

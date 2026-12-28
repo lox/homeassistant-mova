@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.request import urlopen
 
 import pytest
-from aiohttp import web
+from aiohttp import TCPConnector, web
 from aiohttp.test_utils import TestServer
 from homeassistant import auth, bootstrap, config_entries, core, loader
 from homeassistant.components.image import async_get_image
@@ -734,17 +734,47 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 "The mower is not publishing its camera"
             )
 
+            # Reconfigure moves the existing entry to local mode without
+            # replacing its registry entities or their dashboard IDs.
+            from homeassistant.helpers import entity_registry as er
+
+            registry = er.async_get(hass)
+            entity_ids = {
+                item.entity_id
+                for item in registry.entities.values()
+                if item.config_entry_id == entry.entry_id
+            }
+            result = await flow.async_init(
+                "mova",
+                context={"source": "reconfigure", "entry_id": entry.entry_id},
+            )
+            with patch("custom_components.mova.PinnedConnector", TCPConnector):
+                result = await flow.async_configure(
+                    result["flow_id"], dict(ACCOUNT, local_cloud=True)
+                )
+                await hass.async_block_till_done()
+            assert result["reason"] == "reconfigure_successful"
+            assert entry.data["local_cloud"] is True
+            assert hass.config_entries.async_get_entry(entry.entry_id) is entry
+            assert entity_ids == {
+                item.entity_id
+                for item in registry.entities.values()
+                if item.config_entry_id == entry.entry_id
+            }
+            assert entry.state is config_entries.ConfigEntryState.LOADED
+
             serve[0] = lambda: web.Response(status=401)
             await entry.runtime_data.async_refresh()
             await hass.async_block_till_done()
-            assert len(logins) == 5
+            assert len(logins) == 6
             (reauth,) = flow.async_progress_by_handler("mova")
             assert reauth["context"]["source"] == "reauth"
             serve[0] = lambda: web.json_response(reading(3, 51))
-            result = await flow.async_configure(reauth["flow_id"], ACCOUNT)
+            with patch("custom_components.mova.PinnedConnector", TCPConnector):
+                result = await flow.async_configure(reauth["flow_id"], ACCOUNT)
+                await hass.async_block_till_done()
             assert result["reason"] == "reauth_successful"
-            await hass.async_block_till_done()
-            assert len(logins) == 6
+            assert len(logins) == 7
             check("paused", "51")
             await hass.config_entries.async_unload(entry.entry_id)
             assert entry.state is config_entries.ConfigEntryState.NOT_LOADED

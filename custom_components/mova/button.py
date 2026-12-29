@@ -31,7 +31,13 @@ class Zone(MovaEntity, ButtonEntity):
         self.zone_id = zone_id
         self._attr_name = f"Mow zone {zone_id}"
 
+    @property
+    def available(self):
+        return self.zone_id in (self.coordinator.data.get("zone_ids") or [])
+
     async def async_press(self):
+        if not self.available:
+            raise HomeAssistantError("This zone is not on the current map")
         try:
             await self.coordinator.client.task(
                 self.coordinator.did, ZONE_TASK, {"region": [self.zone_id]}

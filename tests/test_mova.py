@@ -367,12 +367,23 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             check("docked", "100")
             # A second map slot can also be non-empty. The newest slot is
             # rendered instead of failing the single-map destructuring.
+            second_lawn = dict(lawn, totalArea=50)
+            second_lawn["mowingAreas"] = {
+                "value": [[2, second_lawn["mowingAreas"]["value"][0][1]]]
+            }
             batch["MAP.0"] = json.dumps(
-                [json.dumps(lawn), json.dumps(dict(lawn, totalArea=50))]
+                [json.dumps(lawn), json.dumps(second_lawn)]
             )
             await entry.runtime_data.async_refresh()
             assert float(hass.states.get(prefix + "mapped_area").state) == 50
+            assert hass.states.get(button.entity_id).state == "unavailable"
+            assert hass.states.get("button.lidax_ultra_2000_awd_mow_zone_2") is not None
+            second_png = await async_get_image(hass, image.entity_id)
+            assert second_png.content != png.content  # ambiguous M_PATH is omitted
             batch["MAP.0"] = json.dumps([json.dumps(lawn)])
+            await entry.runtime_data.async_refresh()
+            assert entry.runtime_data.data["zone_ids"] == [1]
+            assert hass.states.get(button.entity_id).state != "unavailable"
             batch.pop("M_PATH.0")
             extras["CFG"] = {"WRP": [0, 0]}
             for fresh, activity, percent in [
@@ -400,9 +411,12 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 else:
                     assert hass.states.get(image.entity_id).state == "unavailable"
 
+            batch["MAP.0"] = json.dumps([json.dumps(lawn)])
+            await entry.runtime_data.async_refresh()
+            assert hass.states.get(button.entity_id).state != "unavailable"
             assert len(logins) == 5
             assert logins[-1]["country"] == "AU"
-            assert len(reads) == 6
+            assert len(reads) == 8
             for call in reads:
                 body = call["data"]
                 assert body["method"] == "get_properties"
@@ -426,9 +440,9 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             assert groups["maps"]["map_list"] == {"type": "list", "length": 1}
             assert groups["camera"]["stream_status"] is False
             assert "private" not in str(report) and "fixture" not in str(report)
-            assert len(reads[6:]) == 8
+            assert len(reads[8:]) == 8
             keys = []
-            for call in reads[6:]:
+            for call in reads[8:]:
                 assert call["data"]["method"] == "get_properties"
                 assert len(call["data"]["params"]) <= 8
                 for p in call["data"]["params"]:
@@ -441,7 +455,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             discovery_error = 401
             with pytest.raises(HomeAssistantError, match="rejected"):
                 await discover()
-            assert len(reads) == 16 and len(logins) == 5
+            assert len(reads) == 18 and len(logins) == 5
             check("docked", "0")
             discovery_error = None
             assert (
@@ -450,7 +464,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                     {"did": "42", "siid": 2, "aiid": 50, "in": [{"m": "g", "t": kind}]}
                     for kind in ("MIHIS", "CFG")
                 ]
-                * 5
+                * 7
             )
 
             # A live push updates the entities without touching the poll:
@@ -527,6 +541,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             await entry.runtime_data.async_refresh()
             await call("lawn_mower", "pause", mower.entity_id)
             await call("lawn_mower", "dock", mower.entity_id)
+            assert hass.data["button"].get_entity(button.entity_id).available
             await call("button", "press", button.entity_id)
             assert commands == [
                 {"did": "42", "siid": 5, "aiid": 1, "in": []},

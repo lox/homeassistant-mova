@@ -33,7 +33,8 @@ def render_map(batch):
         ]
         # Newer map slots are appended. Use the newest non-empty one when
         # more than one yard is stored on the mower.
-        lawn = [m for m in maps if m["mowingAreas"]["value"]][-1]
+        non_empty = [m for m in maps if m["mowingAreas"]["value"]]
+        lawn = non_empty[-1]
         groups = []
         zone_ids = set()
         for key in ("mowingAreas", "forbiddenAreas", "paths"):
@@ -80,8 +81,13 @@ def render_map(batch):
     # MOVA sometimes clears the first chunk but leaves a partial saved trail.
     # Keep complete coordinate pairs, never join over a pen-up marker.
     try:
-        head, tail = _parts(batch, "M_PATH")
-        trail = tail or head
+        # M_PATH has no slot identifier, so only draw it when one slot is
+        # populated; otherwise it can belong to the other yard.
+        if len(non_empty) > 1:
+            trail = ""
+        else:
+            head, tail = _parts(batch, "M_PATH")
+            trail = tail or head
     except (ValueError, TypeError, KeyError, OverflowError):
         trail = ""
     prev = None

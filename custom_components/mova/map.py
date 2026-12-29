@@ -31,7 +31,9 @@ def render_map(batch):
             if part.strip()
             for item in json.loads(part)
         ]
-        (lawn,) = [m for m in maps if m["mowingAreas"]["value"]]
+        # Newer map slots are appended. Use the newest non-empty one when
+        # more than one yard is stored on the mower.
+        lawn = [m for m in maps if m["mowingAreas"]["value"]][-1]
         groups = []
         zone_ids = set()
         for key in ("mowingAreas", "forbiddenAreas", "paths"):
@@ -57,7 +59,7 @@ def render_map(batch):
         width, height = max(xs) - left, max(ys) - top
         if max(map(abs, (*xs, *ys))) > 1_000_000 or min(width, height) <= 0:
             raise ValueError
-    except (ValueError, KeyError, TypeError, OverflowError, RecursionError) as exc:
+    except (ValueError, KeyError, IndexError, TypeError, OverflowError, RecursionError) as exc:
         raise CloudError("Invalid map") from exc
 
     scale = min(1110 / width, 1000 / height)

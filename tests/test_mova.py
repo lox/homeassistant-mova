@@ -365,6 +365,14 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 print(*actual, flush=True)
 
             check("docked", "100")
+            # A second map slot can also be non-empty. The newest slot is
+            # rendered instead of failing the single-map destructuring.
+            batch["MAP.0"] = json.dumps(
+                [json.dumps(lawn), json.dumps(dict(lawn, totalArea=50))]
+            )
+            await entry.runtime_data.async_refresh()
+            assert float(hass.states.get(prefix + "mapped_area").state) == 50
+            batch["MAP.0"] = json.dumps([json.dumps(lawn)])
             batch.pop("M_PATH.0")
             extras["CFG"] = {"WRP": [0, 0]}
             for fresh, activity, percent in [
@@ -394,7 +402,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
 
             assert len(logins) == 5
             assert logins[-1]["country"] == "AU"
-            assert len(reads) == 5
+            assert len(reads) == 6
             for call in reads:
                 body = call["data"]
                 assert body["method"] == "get_properties"
@@ -418,9 +426,9 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             assert groups["maps"]["map_list"] == {"type": "list", "length": 1}
             assert groups["camera"]["stream_status"] is False
             assert "private" not in str(report) and "fixture" not in str(report)
-            assert len(reads[5:]) == 8
+            assert len(reads[6:]) == 8
             keys = []
-            for call in reads[5:]:
+            for call in reads[6:]:
                 assert call["data"]["method"] == "get_properties"
                 assert len(call["data"]["params"]) <= 8
                 for p in call["data"]["params"]:
@@ -433,7 +441,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             discovery_error = 401
             with pytest.raises(HomeAssistantError, match="rejected"):
                 await discover()
-            assert len(reads) == 15 and len(logins) == 5
+            assert len(reads) == 16 and len(logins) == 5
             check("docked", "0")
             discovery_error = None
             assert (
@@ -442,7 +450,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                     {"did": "42", "siid": 2, "aiid": 50, "in": [{"m": "g", "t": kind}]}
                     for kind in ("MIHIS", "CFG")
                 ]
-                * 4
+                * 5
             )
 
             # A live push updates the entities without touching the poll:

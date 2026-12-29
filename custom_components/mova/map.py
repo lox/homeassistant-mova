@@ -128,7 +128,9 @@ def render_map(batch):
         "png": output.getvalue(),
         "mapped": round(area, 2),
         "zones": len(zones),
-        "zone_ids": sorted(zone_ids),
+        # A zone number alone does not identify the map being mowed. Keep
+        # commands available only when one populated slot is unambiguous.
+        "zone_ids": sorted(zone_ids) if len(non_empty) == 1 else [],
         "exclusions": len(exclusions),
         "paths": len(links),
     }

@@ -33,7 +33,9 @@ class Zone(MovaEntity, ButtonEntity):
 
     @property
     def available(self):
-        return self.zone_id in (self.coordinator.data.get("zone_ids") or [])
+        return super().available and self.zone_id in (
+            self.coordinator.data.get("zone_ids") or []
+        )
 
     async def async_press(self):
         if not self.available:

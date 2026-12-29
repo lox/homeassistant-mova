@@ -377,7 +377,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             await entry.runtime_data.async_refresh()
             assert float(hass.states.get(prefix + "mapped_area").state) == 50
             assert hass.states.get(button.entity_id).state == "unavailable"
-            assert hass.states.get("button.lidax_ultra_2000_awd_mow_zone_2") is not None
+            assert hass.states.get("button.lidax_ultra_2000_awd_mow_zone_2") is None
             second_png = await async_get_image(hass, image.entity_id)
             assert second_png.content != png.content  # ambiguous M_PATH is omitted
             batch["MAP.0"] = json.dumps([json.dumps(lawn)])

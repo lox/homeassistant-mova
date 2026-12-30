@@ -299,7 +299,7 @@ class Cloud:
             and (r["siid"], r["piid"]) in keys
         ]
 
-    async def read(self, did):
+    async def status(self, did):
         rows = await self.properties(did, ((2, 1), (3, 1), (1, 1)))
         values = {r["siid"]: r.get("value") for r in rows if r.get("code", 0) == 0}
         battery = values.get(3)
@@ -319,7 +319,10 @@ class Cloud:
             for key, raw in zip(("wifi", "cellular"), frame[17:19], strict=True):
                 if raw > 128:
                     result[key] = raw - 256
+        return result
 
+    async def read(self, did):
+        result = await self.status(did)
         totals = await self._get_app_data(did, "MIHIS")
         for key in ("area", "time", "count"):
             value = totals.get(key)

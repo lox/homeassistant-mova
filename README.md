@@ -47,6 +47,8 @@ Green shows mowing zones, red marks no-go areas and orange lines connect zones. 
 
 Use [dual-map-card.yaml](dual-map-card.yaml) to see both lawns side by side. Adjust the example's four Map 1 buttons and one Map 2 button to match your zones. Each image exposes `mapped` (m²), `zones`, `zone_ids`, `exclusions` and `paths`. The original mowing image and area counters follow the active map. If MOVA can't confirm which lawn is active, both saved images remain visible when available, but the active map and zone controls are unavailable.
 
+Home Assistant remembers that a mower has had two lawns, even after a restart. If MOVA can't identify the active lawn, Start and Resume stay blocked until MOVA confirms the target or both the map list and a numbered map show one remaining lawn. An unreadable boundary on the other lawn doesn't prevent mowing a verified zone. Switching requires two readable maps.
+
 **Switch lawn** changes the mower's actual map, including the schedules and settings MOVA applies to it. It doesn't start mowing or move the mower between lawns. Only switch when the dock is valid for the target map. With separate docks, follow MOVA's instructions for moving the mower. The selector requires a docked mower and checks the result against the mower's map list. If it fails, check MOVAhome before continuing.
 
 For an automation, call `select.select_option` on `select.lidax_ultra_2000_awd_mowing_map` with `option: Map 2` or `option: Map 1`. Require `sensor.lidax_ultra_2000_awd_active_map` to match (`"2"` or `"1"`) before pressing that lawn's button. Don't continue on error or switch from MOVAhome at the same time. The mower accepts zone numbers without a map ID, so the check and command cannot be atomic.

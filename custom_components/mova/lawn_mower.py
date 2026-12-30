@@ -11,6 +11,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from . import MovaEntity
 from .cloud import RESUME_TASK, CloudError, Rejected
+from .map import active_slot
 
 ACTIVITIES = {
     1: LawnMowerActivity.MOWING,
@@ -54,23 +55,30 @@ class Mower(MovaEntity, LawnMowerEntity):
     async def _current_activity(self):
         # Coordinator data can be five minutes old; commands branch on now.
         try:
-            return (await self.coordinator.client.read(self.coordinator.did)).get(
+            return (await self.coordinator.client.status(self.coordinator.did)).get(
                 "activity"
             )
         except (Rejected, CloudError) as exc:
             raise HomeAssistantError("MOVA did not answer before the command") from exc
 
     async def async_start_mowing(self):
-        expected = self.coordinator.data.get("active_map")
-        async with self.map_command() as data:
-            activity = data.get("activity")
+        async with self.map_command(refresh=False) as data:
+            expected = data.get("active_map")
+            try:
+                inventory = await self.coordinator.read_inventory()
+            except CloudError as exc:
+                raise HomeAssistantError("Could not verify the active lawn") from exc
+            current = active_slot(inventory)
+            changed = expected is not None and current != expected - 1
+            unverified = current is None and (self.coordinator.dual or bool(inventory))
+            if changed or unverified:
+                await self.coordinator.async_refresh()
+                raise HomeAssistantError("Check the active lawn before starting")
+            # Do not wait for a map download or PNG render after sampling activity.
+            activity = await self._current_activity()
             if activity == 1:
                 return
-            # Start and resume target the mower's current lawn without a zone ID.
-            current = data.get("active_map")
-            changed = expected is not None and current != expected
-            unverified = data.get("dual") and current is None
-            if changed or unverified or activity not in (2, 3, 6, 13):
+            if activity not in (2, 3, 6, 13):
                 raise HomeAssistantError(
                     "Check the active lawn and mower state before starting"
                 )

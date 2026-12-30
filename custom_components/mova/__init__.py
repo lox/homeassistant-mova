@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import time
+from contextlib import asynccontextmanager
 from datetime import timedelta
 
 from aiohttp import ClientSession, TCPConnector
@@ -11,6 +12,7 @@ from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     ConfigEntryError,
+    HomeAssistantError,
     ServiceValidationError,
 )
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -30,7 +32,7 @@ from .cloud import (
     ssl_context,
 )
 from .discovery import report
-from .map import render_map
+from .map import active_slot, render_map
 from .mqtt import LiveChannel
 
 DOMAIN = "mova"
@@ -40,6 +42,7 @@ PLATFORMS = [
     Platform.SENSOR,
     Platform.BINARY_SENSOR,
     Platform.IMAGE,
+    Platform.SELECT,
     Platform.BUTTON,
     Platform.CAMERA,
 ]
@@ -94,13 +97,39 @@ async def async_setup_entry(hass, entry):
     # dedicated local session when Home Assistant schedules a retry.
     entry.async_on_unload(client.close)
 
+    def remember_dual():
+        coordinator.dual = True
+        if not entry.data.get("seen_dual"):
+            hass.config_entries.async_update_entry(
+                entry, data={**entry.data, "seen_dual": True}
+            )
+
+    async def read_inventory():
+        inventory = await client.map_inventory(entry.unique_id)
+        if len(inventory) == 2:
+            remember_dual()
+        return inventory
+
     async def update():
         started = time.monotonic()
         try:
             data = await client.read(entry.unique_id)
             try:
+                inventory = await read_inventory()
+                active = active_slot(inventory)
+                if active is not None:
+                    data["active_map"] = active + 1
                 batch = await client.map_data(entry.unique_id)
-                data.update(await hass.async_add_executor_job(render_map, batch))
+                data.update(
+                    await hass.async_add_executor_job(
+                        render_map, batch, inventory, entry.data.get("seen_dual", False)
+                    )
+                )
+                if data.get("dual"):
+                    remember_dual()
+                elif data.get("dual") is False:
+                    # Only an identified, rendered single lawn clears the guard.
+                    coordinator.dual = False
             except Rejected:
                 raise
             except CloudError:
@@ -130,6 +159,9 @@ async def async_setup_entry(hass, entry):
     )
     # Pushed values, with the moment they landed; see update().
     coordinator.live_overlay = {}
+    coordinator.map_lock = asyncio.Lock()
+    coordinator.dual = entry.data.get("seen_dual", False)
+    coordinator.read_inventory = read_inventory
     await coordinator.async_config_entry_first_refresh()
     # Entities send commands through the same client the coordinator reads with.
     coordinator.client = client
@@ -185,6 +217,18 @@ async def async_unload_entry(hass, entry):
 
 class MovaEntity(CoordinatorEntity):
     _attr_has_entity_name = True
+
+    @asynccontextmanager
+    async def map_command(self, *, refresh=True):
+        # Don't queue a start behind a switch: the target lawn could change.
+        if self.coordinator.map_lock.locked():
+            raise HomeAssistantError("Another map or mowing command is in progress")
+        async with self.coordinator.map_lock:
+            if refresh:
+                await self.coordinator.async_refresh()
+                if not self.coordinator.last_update_success:
+                    raise HomeAssistantError("Could not verify the mower state")
+            yield self.coordinator.data
 
     def __init__(self, entry, key):
         super().__init__(entry.runtime_data)

@@ -61,7 +61,7 @@ class MovaFlow(ConfigFlow, domain=DOMAIN):
                         self.hass.data.setdefault(DOMAIN, {})[did] = client
                         handed_off = True
                         return self.async_update_reload_and_abort(
-                            entry, data=user_input
+                            entry, data_updates=user_input
                         )
                     self._abort_if_unique_id_configured()
                     self.hass.data.setdefault(DOMAIN, {})[did] = client

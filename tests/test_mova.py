@@ -117,6 +117,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
     # A tiny FLV stream the relay can fan out from.
     flv_bytes = b"FLV\x01\x05\x00\x00\x00\x09\x00\x00\x00\x00" + b"tag-bytes"
     lawn = {
+        "mapIndex": 0,
         "totalArea": 100,
         "mowingAreas": {
             "value": [
@@ -134,11 +135,15 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
         "forbiddenAreas": {"value": []},
         "paths": {"value": []},
     }
+    legacy = lawn.copy()
+    del legacy["mapIndex"]
+    empty = {"mowingAreas": {"value": []}}
     batch = {
-        "MAP.0": json.dumps([json.dumps(lawn)]),
+        "MAP.0": json.dumps([json.dumps(legacy), json.dumps(empty)]),
         "M_PATH.0": "[[100,200],[400,200],[32767,-32768],[600,200],[900,200]]",
     }
     extras = {
+        "MAPL": [[0, 1, 1, 1, 0], [1, 0, 0, 0, 0]],
         "MIHIS": {"area": 301.5, "time": 72, "count": 2},
         "CFG": {"CMS": [34, 56, 78], "WRP": [1, 8, 1]},
     }
@@ -146,6 +151,8 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
     commands = []
     reject = []
     no_p2p = []
+    apply_switch = False
+    pause_during_inventory = False
 
     async def handle(request):
         if request.path == LOGIN:
@@ -225,6 +232,8 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             if params.get("siid") == 2:
                 first = params["in"][0]
                 if first.get("m") == "g":
+                    if first["t"] == "MAPL" and pause_during_inventory:
+                        serve[0] = lambda: web.json_response(reading(3, 51))
                     getters.append(params)
                     item = {"r": 0, "t": first["t"], "d": extras.get(first["t"])}
                     return web.json_response(
@@ -232,6 +241,9 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                     )
                 # App task controls reply like reads, without the payload.
                 commands.append(params)
+                if first.get("o") == 200 and apply_switch:
+                    target = first["d"]["idx"]
+                    extras["MAPL"] = [[i, int(i == target), 1, 1, 0] for i in (0, 1)]
                 return web.json_response(
                     {"code": 0, "data": {"result": {"out": [{"r": 0}]}}}
                 )
@@ -336,7 +348,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 ).state
                 == "on"
             )
-            (image,) = hass.states.async_all("image")
+            image = hass.states.get("image.lidax_ultra_2000_awd_mowing_map")
             png = await async_get_image(hass, image.entity_id)
             assert png.content_type == "image/png"
             pic = Image.open(BytesIO(png.content))
@@ -355,6 +367,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             )
             (button,) = hass.states.async_all("button")
             assert button.entity_id == "button.lidax_ultra_2000_awd_mow_zone_1"
+            assert button.state != "unavailable"
             assert battery.attributes["unit_of_measurement"] == "%"
 
             def check(activity, percent):
@@ -365,6 +378,30 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 print(*actual, flush=True)
 
             check("docked", "100")
+            # Both lawns have zone 1. Neither list order nor zone ID identifies the lawn.
+            second_lawn = dict(lawn, totalArea=50, mapIndex=1)
+            single = extras["MAPL"]
+            dual = [[1, 1, 1, 1, 0], [0, 0, 1, 1, 0]]
+            extras["MAPL"] = dual
+            batch["MAP.0"] = json.dumps([json.dumps(second_lawn), json.dumps(lawn)])
+            await entry.runtime_data.async_refresh()
+            await hass.async_block_till_done()
+            other = "button.lidax_ultra_2000_awd_map_2_mow_zone_1"
+            assert hass.states.get(other).state != "unavailable"
+            assert hass.states.get(prefix + "active_map").state == "2"
+            for i, area in [(1, 100), (2, 50)]:
+                state = hass.states.get(f"image.lidax_ultra_2000_awd_map_{i}")
+                assert state.attributes["mapped"] == area
+            assert float(hass.states.get(prefix + "mapped_area").state) == 50
+            assert hass.states.get(button.entity_id).state == "unavailable"
+            assert hass.states.get("button.lidax_ultra_2000_awd_mow_zone_2") is None
+            second_png = await async_get_image(hass, image.entity_id)
+            assert second_png.content != png.content  # ambiguous M_PATH is omitted
+            extras["MAPL"] = single
+            batch["MAP.0"] = json.dumps([json.dumps(lawn)])
+            await entry.runtime_data.async_refresh()
+            assert entry.runtime_data.data["zone_ids"] == [1]
+            assert hass.states.get(button.entity_id).state != "unavailable"
             batch.pop("M_PATH.0")
             extras["CFG"] = {"WRP": [0, 0]}
             for fresh, activity, percent in [
@@ -392,9 +429,12 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 else:
                     assert hass.states.get(image.entity_id).state == "unavailable"
 
+            batch["MAP.0"] = json.dumps([json.dumps(lawn)])
+            await entry.runtime_data.async_refresh()
+            assert hass.states.get(button.entity_id).state != "unavailable"
             assert len(logins) == 5
             assert logins[-1]["country"] == "AU"
-            assert len(reads) == 5
+            assert len(reads) == 8
             for call in reads:
                 body = call["data"]
                 assert body["method"] == "get_properties"
@@ -418,9 +458,9 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             assert groups["maps"]["map_list"] == {"type": "list", "length": 1}
             assert groups["camera"]["stream_status"] is False
             assert "private" not in str(report) and "fixture" not in str(report)
-            assert len(reads[5:]) == 8
+            assert len(reads[8:]) == 8
             keys = []
-            for call in reads[5:]:
+            for call in reads[8:]:
                 assert call["data"]["method"] == "get_properties"
                 assert len(call["data"]["params"]) <= 8
                 for p in call["data"]["params"]:
@@ -433,16 +473,16 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             discovery_error = 401
             with pytest.raises(HomeAssistantError, match="rejected"):
                 await discover()
-            assert len(reads) == 15 and len(logins) == 5
+            assert len(reads) == 18 and len(logins) == 5
             check("docked", "0")
             discovery_error = None
             assert (
                 getters
                 == [
                     {"did": "42", "siid": 2, "aiid": 50, "in": [{"m": "g", "t": kind}]}
-                    for kind in ("MIHIS", "CFG")
+                    for kind in ("MIHIS", "CFG", "MAPL")
                 ]
-                * 4
+                * 7
             )
 
             # A live push updates the entities without touching the poll:
@@ -511,14 +551,25 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 )
                 await hass.async_block_till_done()
 
+            # Standard commands still work without inventory or a map snapshot.
+            extras["MAPL"] = []
+            with pytest.raises(HomeAssistantError, match="active lawn"):
+                await call("lawn_mower", "start_mowing", mower.entity_id)
+            assert not commands
             await call("lawn_mower", "start_mowing", mower.entity_id)
-            serve[0] = lambda: web.json_response(reading(3, 51))
+            extras["MAPL"] = single
+            snapshot = batch.pop("MAP.0")
+            serve[0] = lambda: web.json_response(reading(2, 51))
             await entry.runtime_data.async_refresh()
+            pause_during_inventory = True
             await call("lawn_mower", "start_mowing", mower.entity_id)
+            pause_during_inventory = False
+            batch["MAP.0"] = snapshot
             serve[0] = lambda: web.json_response(reading(1, 73))
             await entry.runtime_data.async_refresh()
             await call("lawn_mower", "pause", mower.entity_id)
             await call("lawn_mower", "dock", mower.entity_id)
+            assert hass.data["button"].get_entity(button.entity_id).available
             await call("button", "press", button.entity_id)
             assert commands == [
                 {"did": "42", "siid": 5, "aiid": 1, "in": []},
@@ -573,7 +624,114 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 "button.lidax_ultra_2000_awd_mow_zone_1",
                 "button.lidax_ultra_2000_awd_mow_zone_2",
                 "button.lidax_ultra_2000_awd_mow_zone_3",
+                other,
             }
+
+            batch["MAP.0"] = json.dumps([json.dumps(lawn), json.dumps(second_lawn)])
+            extras["MAPL"] = dual
+            serve[0] = lambda: web.json_response(reading(13, 100))
+            await entry.runtime_data.async_refresh()
+            selector = "select.lidax_ultra_2000_awd_mowing_map"
+
+            async def select_first():
+                await hass.services.async_call(
+                    "select",
+                    "select_option",
+                    {"entity_id": selector, "option": "Map 1"},
+                    blocking=True,
+                )
+
+            before = len(commands)
+            with pytest.raises(HomeAssistantError, match="did not confirm"):
+                await select_first()
+            assert commands[before:] == [
+                {
+                    "did": "42",
+                    "siid": 2,
+                    "aiid": 50,
+                    "in": [{"m": "a", "p": 0, "o": 200, "d": {"idx": 0}}],
+                }
+            ]
+            assert hass.states.get(selector).state == "Map 2"
+            serve[0] = lambda: web.json_response(reading(3, 80))
+            with pytest.raises(HomeAssistantError, match="docked"):
+                await select_first()
+            serve[0] = lambda: web.json_response(reading(13, 100))
+            await entry.runtime_data.async_refresh()
+            # The app changed lawns between HA's last poll and the press.
+            extras["MAPL"] = [[0, 1, 1, 1], [1, 0, 1, 1]]
+            with pytest.raises(HomeAssistantError, match="current map"):
+                await call("button", "press", other)
+            assert len(commands) == before + 1
+            assert hass.states.get(selector).state == "Map 1"
+            assert hass.states.get(prefix + "mapped_area").state == "100.0"
+            await call("button", "press", button.entity_id)
+            assert commands[-1]["in"][0]["d"] == {"region": [1]}
+            extras["MAPL"] = dual
+            with pytest.raises(HomeAssistantError, match="active lawn"):
+                await call("lawn_mower", "start_mowing", mower.entity_id)
+            assert len(commands) == before + 2
+            apply_switch = True
+            await select_first()
+            assert hass.states.get(selector).state == "Map 1"
+            assert hass.states.get(other).state == "unavailable"
+            assert hass.states.get(button.entity_id).state != "unavailable"
+            extras["MAPL"] = [[0, 1, 1, 1], [1, 1, 1, 1]]
+            before = len(commands)
+            with pytest.raises(HomeAssistantError, match="active lawn"):
+                await call("lawn_mower", "start_mowing", mower.entity_id)
+            assert hass.states.get(prefix + "active_map").state == "unknown"
+            for entity in (selector, image.entity_id, button.entity_id, other):
+                assert hass.states.get(entity).state == "unavailable"
+            batch["MAP.0"] = json.dumps([json.dumps(lawn)])
+            with pytest.raises(HomeAssistantError, match="active lawn"):
+                await call("lawn_mower", "start_mowing", mower.entity_id)
+            assert len(commands) == before
+            extras["MAPL"] = dual
+            batch["M_PATH.0"] = "[[100,200],[400,200]]"
+            first = "image.lidax_ultra_2000_awd_map_1"
+            for partial in ([lawn], [lawn, dict(second_lawn, totalArea=0)]):
+                batch["MAP.0"] = json.dumps(list(map(json.dumps, partial)))
+                await entry.runtime_data.async_refresh()
+                assert (
+                    await async_get_image(hass, first)
+                ).content == second_png.content
+                assert hass.states.get(selector).state == "unavailable"
+                assert hass.states.get(prefix + "active_map").state == "2"
+            await call("lawn_mower", "start_mowing", mower.entity_id)
+            assert commands[-1] == {"did": "42", "siid": 5, "aiid": 1, "in": []}
+            # Bad geometry on the inactive lawn does not invalidate its slot ID.
+            extras["MAPL"] = [[0, 1, 1, 1], [1, 0, 1, 1]]
+            await entry.runtime_data.async_refresh()
+            assert hass.states.get(image.entity_id).attributes["mapped"] == 100
+            assert hass.states.get(button.entity_id).state != "unavailable"
+            assert hass.states.get(selector).state == "unavailable"
+            # Unresolved identities leave only individually identifiable images.
+            for bad in (legacy, dict(second_lawn, mapIndex=2), lawn):
+                batch["MAP.0"] = json.dumps([json.dumps(bad), json.dumps(lawn)])
+                await entry.runtime_data.async_refresh()
+                assert (hass.states.get(first).state == "unavailable") == (bad == lawn)
+                assert hass.states.get(button.entity_id).state == "unavailable"
+                assert hass.states.get(selector).state == "unavailable"
+            extras["MAPL"] = single
+            batch["MAP.0"] = json.dumps([json.dumps(lawn)])
+            await entry.runtime_data.async_refresh()
+            assert (await async_get_image(hass, first)).content == second_png.content
+            batch.pop("M_PATH.0")
+            extras["MAPL"] = []
+            # An unnumbered snapshot after a deletion could be the old lawn.
+            batch["MAP.0"] = json.dumps([json.dumps(legacy), json.dumps(empty)])
+            await entry.runtime_data.async_refresh()
+            assert hass.states.get(image.entity_id).state == "unavailable"
+            assert hass.states.get(button.entity_id).state == "unavailable"
+            assert hass.states.get(prefix + "active_map").state == "unknown"
+            extras["MAPL"] = single
+            await entry.runtime_data.async_refresh()
+            assert hass.states.get(image.entity_id).state == "unavailable"
+            assert hass.states.get(prefix + "mapped_area").state == "unknown"
+            assert hass.states.get(button.entity_id).state == "unavailable"
+            assert hass.states.get(prefix + "active_map").state == "1"
+            batch["MAP.0"] = json.dumps([json.dumps(grown)])
 
             # The camera entity captures on demand through the lazy FLV
             # relay, which owns the mower's single camera connection.
@@ -738,6 +896,11 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             from homeassistant.helpers import entity_registry as er
 
             registry = er.async_get(hass)
+            extras["MAPL"] = dual
+            await entry.runtime_data.async_refresh()
+            extras["MAPL"] = []
+            batch.pop("MAP.0")
+            serve[0] = lambda: web.json_response(reading(13, 99))
             entity_ids = {
                 item.entity_id
                 for item in registry.entities.values()
@@ -761,18 +924,34 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             }
             assert entry.state is config_entries.ConfigEntryState.LOADED
 
+            before = len(commands)
+            with pytest.raises(HomeAssistantError, match="active lawn"):
+                await call("lawn_mower", "start_mowing", mower.entity_id)
+            assert len(commands) == before
             serve[0] = lambda: web.Response(status=401)
             await entry.runtime_data.async_refresh()
             await hass.async_block_till_done()
             assert len(logins) == 6
             (reauth,) = flow.async_progress_by_handler("mova")
             assert reauth["context"]["source"] == "reauth"
+            # Reauthentication must also retain protection without either map read.
             serve[0] = lambda: web.json_response(reading(3, 51))
             result = await flow.async_configure(reauth["flow_id"], ACCOUNT)
             await hass.async_block_till_done()
             assert result["reason"] == "reauth_successful"
             assert len(logins) == 7
             check("paused", "51")
+            before = len(commands)
+            with pytest.raises(HomeAssistantError, match="active lawn"):
+                await call("lawn_mower", "start_mowing", mower.entity_id)
+            extras["MAPL"] = [[0, 0, 1, 1], [1, 0, 1, 1]]
+            with pytest.raises(HomeAssistantError, match="active lawn"):
+                await call("lawn_mower", "start_mowing", mower.entity_id)
+            assert len(commands) == before
+            extras["MAPL"] = dual
+            await entry.runtime_data.async_refresh()
+            await call("lawn_mower", "start_mowing", mower.entity_id)
+            assert commands[-1]["in"] == [{"m": "a", "p": 0, "o": 5}]
             await hass.config_entries.async_unload(entry.entry_id)
             assert entry.state is config_entries.ConfigEntryState.NOT_LOADED
             with pytest.raises(ServiceValidationError, match="exactly one"):

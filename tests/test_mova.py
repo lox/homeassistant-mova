@@ -546,6 +546,9 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
 
             # Standard commands still work without inventory or a map snapshot.
             extras["MAPL"] = []
+            with pytest.raises(HomeAssistantError, match="active lawn"):
+                await call("lawn_mower", "start_mowing", mower.entity_id)
+            assert not commands
             await call("lawn_mower", "start_mowing", mower.entity_id)
             extras["MAPL"] = single
             snapshot = batch.pop("MAP.0")
@@ -665,11 +668,28 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             assert hass.states.get(other).state == "unavailable"
             assert hass.states.get(button.entity_id).state != "unavailable"
             extras["MAPL"] = [[0, 1, 1, 1], [1, 1, 1, 1]]
-            await entry.runtime_data.async_refresh()
+            before = len(commands)
+            with pytest.raises(HomeAssistantError, match="active lawn"):
+                await call("lawn_mower", "start_mowing", mower.entity_id)
             assert hass.states.get(prefix + "active_map").state == "unknown"
             for entity in (selector, image.entity_id, button.entity_id, other):
                 assert hass.states.get(entity).state == "unavailable"
-            extras["MAPL"] = single
+            batch["MAP.0"] = json.dumps([json.dumps(lawn)])
+            with pytest.raises(HomeAssistantError, match="active lawn"):
+                await call("lawn_mower", "start_mowing", mower.entity_id)
+            assert len(commands) == before
+            extras["MAPL"] = dual
+            batch["M_PATH.0"] = "[[100,200],[400,200]]"
+            first = "image.lidax_ultra_2000_awd_map_1"
+            for partial in ([lawn], [lawn, dict(second_lawn, totalArea=0)]):
+                batch["MAP.0"] = json.dumps(list(map(json.dumps, partial)))
+                await entry.runtime_data.async_refresh()
+                assert (
+                    await async_get_image(hass, first)
+                ).content == second_png.content
+                assert hass.states.get(selector).state == "unavailable"
+            batch.pop("M_PATH.0")
+            extras["MAPL"] = []
             # Older snapshots can omit the slot number, even beside an empty slot.
             legacy = lawn.copy()
             del legacy["mapIndex"]
@@ -679,6 +699,10 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             assert hass.states.get(image.entity_id).attributes["mapped"] == 100
             assert hass.states.get(button.entity_id).state == "unavailable"
             assert hass.states.get(prefix + "active_map").state == "unknown"
+            extras["MAPL"] = single
+            await entry.runtime_data.async_refresh()
+            assert hass.states.get(button.entity_id).state != "unavailable"
+            assert hass.states.get(prefix + "active_map").state == "1"
             batch["MAP.0"] = json.dumps([json.dumps(grown)])
 
             # The camera entity captures on demand through the lazy FLV

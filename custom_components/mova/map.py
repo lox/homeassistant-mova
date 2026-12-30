@@ -22,7 +22,7 @@ def _parts(batch, prefix):
     return text[:offset], text[offset:]
 
 
-def render_map(batch, inventory):
+def render_map(batch, inventory, was_dual=False):
     try:
         # A second slot can be empty. Never overlay one yard's track on another.
         maps = [
@@ -32,16 +32,24 @@ def render_map(batch, inventory):
             for item in json.loads(part)
         ]
         non_empty = [m for m in maps if m["mowingAreas"]["value"]]
+        dual = len(non_empty) > 1 or len(inventory) > 1 or was_dual
         if len(non_empty) == 1 and "mapIndex" not in non_empty[0]:
-            # A legacy lawn is drawable, but has no verified slot for commands.
-            return {**_render_lawn(non_empty[0], batch), "maps": {}, "zone_ids": []}
-        slots = {}
+            # Only a single confirmed inventory row identifies an unnumbered lawn.
+            if len(inventory) != 1:
+                return {
+                    **_render_lawn(non_empty[0], {} if dual else batch),
+                    "maps": {},
+                    "zone_ids": [],
+                    "dual": dual,
+                }
+            non_empty[0]["mapIndex"] = next(iter(inventory))
+        lawns = {}
         for lawn in non_empty:
             index = lawn["mapIndex"]
-            if type(index) is not int or index not in (0, 1) or index in slots:
+            if type(index) is not int or index not in (0, 1) or index in lawns:
                 raise ValueError
-            slots[index] = _render_lawn(lawn, batch if len(non_empty) == 1 else {})
-        if not slots:
+            lawns[index] = lawn
+        if not lawns:
             raise ValueError
     except (
         ValueError,
@@ -54,11 +62,21 @@ def render_map(batch, inventory):
     ) as exc:
         raise CloudError("Invalid map") from exc
 
-    result = {"maps": slots}
-    if slots.keys() == inventory.keys():
+    confirmed = lawns.keys() == inventory.keys()
+    track = (
+        batch if len(lawns) == 1 and (confirmed or (not dual and not inventory)) else {}
+    )
+    slots = {}
+    for index, lawn in lawns.items():
+        try:
+            slots[index] = _render_lawn(lawn, track)
+        except CloudError:
+            continue  # A broken boundary must not hide the other lawn.
+    result = {"maps": slots, "dual": dual}
+    if confirmed and len(slots) == len(lawns):
         active = next(i for i in inventory if inventory[i])
-        result.update(slots[active], active_map=active + 1)
-    elif len(slots) == 1 and not inventory:
+        result.update(slots[active], active_map=active + 1, dual=len(slots) == 2)
+    elif len(slots) == 1 and not inventory and not dual:
         # Older firmware may not report MAPL. Keep the image, never infer a command target.
         result.update(next(iter(slots.values())), zone_ids=[])
     return result

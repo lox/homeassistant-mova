@@ -101,11 +101,18 @@ async def async_setup_entry(hass, entry):
         started = time.monotonic()
         try:
             data = await client.read(entry.unique_id)
+            # Retain dual-map knowledge across incomplete polls until a single
+            # lawn is confirmed by both the snapshot and the mower.
+            data["dual"] = (coordinator.data or {}).get("dual", False)
             try:
-                batch = await client.map_data(entry.unique_id)
                 inventory = await client.map_inventory(entry.unique_id)
+                if len(inventory) == 2:
+                    data["dual"] = True
+                batch = await client.map_data(entry.unique_id)
                 data.update(
-                    await hass.async_add_executor_job(render_map, batch, inventory)
+                    await hass.async_add_executor_job(
+                        render_map, batch, inventory, data["dual"]
+                    )
                 )
             except Rejected:
                 raise

@@ -61,24 +61,27 @@ class Mower(MovaEntity, LawnMowerEntity):
             raise HomeAssistantError("MOVA did not answer before the command") from exc
 
     async def async_start_mowing(self):
-        activity = await self._current_activity()
-        if activity == 1:
-            return
-        if activity == 3:
-            # Resume the paused task where it stopped.
-            await self._control(
-                self.coordinator.client.task(self.coordinator.did, RESUME_TASK)
-            )
-            return
-        if activity == 19:
-            # Transit covers leaving for a task and heading home; starting
-            # could replace a task, so the caller retries once it settles.
-            raise HomeAssistantError(
-                "The mower is moving to or from a task; start it again shortly"
-            )
-        await self._control(
-            self.coordinator.client.command(self.coordinator.did, "start")
-        )
+        expected = self.coordinator.data.get("active_map")
+        async with self.map_command() as data:
+            activity = data.get("activity")
+            if activity == 1:
+                return
+            if (
+                not expected
+                or data.get("active_map") != expected
+                or activity not in (2, 3, 6, 13)
+            ):
+                raise HomeAssistantError(
+                    "Check the active lawn and mower state before starting"
+                )
+            if activity == 3:
+                await self._control(
+                    self.coordinator.client.task(self.coordinator.did, RESUME_TASK)
+                )
+            else:
+                await self._control(
+                    self.coordinator.client.command(self.coordinator.did, "start")
+                )
 
     async def async_pause(self):
         await self._control(

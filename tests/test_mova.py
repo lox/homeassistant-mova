@@ -117,6 +117,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
     # A tiny FLV stream the relay can fan out from.
     flv_bytes = b"FLV\x01\x05\x00\x00\x00\x09\x00\x00\x00\x00" + b"tag-bytes"
     lawn = {
+        "mapIndex": 0,
         "totalArea": 100,
         "mowingAreas": {
             "value": [
@@ -139,6 +140,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
         "M_PATH.0": "[[100,200],[400,200],[32767,-32768],[600,200],[900,200]]",
     }
     extras = {
+        "MAPL": [[0, 1, 1, 1, 0], [1, 0, 0, 0, 0]],
         "MIHIS": {"area": 301.5, "time": 72, "count": 2},
         "CFG": {"CMS": [34, 56, 78], "WRP": [1, 8, 1]},
     }
@@ -146,6 +148,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
     commands = []
     reject = []
     no_p2p = []
+    apply_switch = False
 
     async def handle(request):
         if request.path == LOGIN:
@@ -232,6 +235,9 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                     )
                 # App task controls reply like reads, without the payload.
                 commands.append(params)
+                if first.get("o") == 200 and apply_switch:
+                    target = first["d"]["idx"]
+                    extras["MAPL"] = [[i, int(i == target), 1, 1, 0] for i in (0, 1)]
                 return web.json_response(
                     {"code": 0, "data": {"result": {"out": [{"r": 0}]}}}
                 )
@@ -336,7 +342,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 ).state
                 == "on"
             )
-            (image,) = hass.states.async_all("image")
+            image = hass.states.get("image.lidax_ultra_2000_awd_mowing_map")
             png = await async_get_image(hass, image.entity_id)
             assert png.content_type == "image/png"
             pic = Image.open(BytesIO(png.content))
@@ -365,21 +371,26 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 print(*actual, flush=True)
 
             check("docked", "100")
-            # A second map slot can also be non-empty. The newest slot is
-            # rendered instead of failing the single-map destructuring.
-            second_lawn = dict(lawn, totalArea=50)
-            second_lawn["mowingAreas"] = {
-                "value": [[2, second_lawn["mowingAreas"]["value"][0][1]]]
-            }
-            batch["MAP.0"] = json.dumps(
-                [json.dumps(lawn), json.dumps(second_lawn)]
-            )
+            # Both lawns have zone 1. Neither list order nor zone ID identifies the lawn.
+            second_lawn = dict(lawn, totalArea=50, mapIndex=1)
+            single = extras["MAPL"]
+            dual = [[1, 1, 1, 1, 0], [0, 0, 1, 1, 0]]
+            extras["MAPL"] = dual
+            batch["MAP.0"] = json.dumps([json.dumps(second_lawn), json.dumps(lawn)])
             await entry.runtime_data.async_refresh()
+            await hass.async_block_till_done()
+            other = "button.lidax_ultra_2000_awd_map_2_mow_zone_1"
+            assert hass.states.get(other).state != "unavailable"
+            assert hass.states.get(prefix + "active_map").state == "2"
+            for i, area in [(1, 100), (2, 50)]:
+                state = hass.states.get(f"image.lidax_ultra_2000_awd_map_{i}")
+                assert state.attributes["mapped"] == area
             assert float(hass.states.get(prefix + "mapped_area").state) == 50
             assert hass.states.get(button.entity_id).state == "unavailable"
             assert hass.states.get("button.lidax_ultra_2000_awd_mow_zone_2") is None
             second_png = await async_get_image(hass, image.entity_id)
             assert second_png.content != png.content  # ambiguous M_PATH is omitted
+            extras["MAPL"] = single
             batch["MAP.0"] = json.dumps([json.dumps(lawn)])
             await entry.runtime_data.async_refresh()
             assert entry.runtime_data.data["zone_ids"] == [1]
@@ -462,7 +473,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 getters
                 == [
                     {"did": "42", "siid": 2, "aiid": 50, "in": [{"m": "g", "t": kind}]}
-                    for kind in ("MIHIS", "CFG")
+                    for kind in ("MIHIS", "CFG", "MAPL")
                 ]
                 * 7
             )
@@ -596,7 +607,65 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 "button.lidax_ultra_2000_awd_mow_zone_1",
                 "button.lidax_ultra_2000_awd_mow_zone_2",
                 "button.lidax_ultra_2000_awd_mow_zone_3",
+                other,
             }
+
+            batch["MAP.0"] = json.dumps([json.dumps(lawn), json.dumps(second_lawn)])
+            extras["MAPL"] = dual
+            serve[0] = lambda: web.json_response(reading(13, 100))
+            await entry.runtime_data.async_refresh()
+            selector = "select.lidax_ultra_2000_awd_mowing_map"
+
+            async def select_first():
+                await hass.services.async_call(
+                    "select",
+                    "select_option",
+                    {"entity_id": selector, "option": "Map 1"},
+                    blocking=True,
+                )
+
+            before = len(commands)
+            with pytest.raises(HomeAssistantError, match="did not confirm"):
+                await select_first()
+            assert commands[before:] == [
+                {
+                    "did": "42",
+                    "siid": 2,
+                    "aiid": 50,
+                    "in": [{"m": "a", "p": 0, "o": 200, "d": {"idx": 0}}],
+                }
+            ]
+            assert hass.states.get(selector).state == "Map 2"
+            serve[0] = lambda: web.json_response(reading(3, 80))
+            with pytest.raises(HomeAssistantError, match="docked"):
+                await select_first()
+            serve[0] = lambda: web.json_response(reading(13, 100))
+            await entry.runtime_data.async_refresh()
+            # The app changed lawns between HA's last poll and the press.
+            extras["MAPL"] = [[0, 1, 1, 1], [1, 0, 1, 1]]
+            with pytest.raises(HomeAssistantError, match="current map"):
+                await call("button", "press", other)
+            assert len(commands) == before + 1
+            assert hass.states.get(selector).state == "Map 1"
+            assert hass.states.get(prefix + "mapped_area").state == "100.0"
+            await call("button", "press", button.entity_id)
+            assert commands[-1]["in"][0]["d"] == {"region": [1]}
+            extras["MAPL"] = dual
+            with pytest.raises(HomeAssistantError, match="active lawn"):
+                await call("lawn_mower", "start_mowing", mower.entity_id)
+            assert len(commands) == before + 2
+            apply_switch = True
+            await select_first()
+            assert hass.states.get(selector).state == "Map 1"
+            assert hass.states.get(other).state == "unavailable"
+            assert hass.states.get(button.entity_id).state != "unavailable"
+            extras["MAPL"] = [[0, 1, 1, 1], [1, 1, 1, 1]]
+            await entry.runtime_data.async_refresh()
+            assert hass.states.get(prefix + "active_map").state == "unknown"
+            for entity in (selector, image.entity_id, button.entity_id, other):
+                assert hass.states.get(entity).state == "unavailable"
+            extras["MAPL"] = single
+            batch["MAP.0"] = json.dumps([json.dumps(grown)])
 
             # The camera entity captures on demand through the lazy FLV
             # relay, which owns the mower's single camera connection.

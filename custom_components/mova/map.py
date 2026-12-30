@@ -22,7 +22,7 @@ def _parts(batch, prefix):
     return text[:offset], text[offset:]
 
 
-def render_map(batch):
+def render_map(batch, inventory):
     try:
         # A second slot can be empty. Never overlay one yard's track on another.
         maps = [
@@ -31,10 +31,38 @@ def render_map(batch):
             if part.strip()
             for item in json.loads(part)
         ]
-        # Newer map slots are appended. Use the newest non-empty one when
-        # more than one yard is stored on the mower.
         non_empty = [m for m in maps if m["mowingAreas"]["value"]]
-        lawn = non_empty[-1]
+        slots = {}
+        for lawn in non_empty:
+            index = lawn.get("mapIndex", 0 if len(maps) == 1 else None)
+            if type(index) is not int or index not in (0, 1) or index in slots:
+                raise ValueError
+            slots[index] = _render_lawn(lawn, batch if len(non_empty) == 1 else {})
+        if not slots:
+            raise ValueError
+    except (
+        ValueError,
+        KeyError,
+        IndexError,
+        TypeError,
+        OverflowError,
+        RecursionError,
+        AttributeError,
+    ) as exc:
+        raise CloudError("Invalid map") from exc
+
+    result = {"maps": slots}
+    if slots.keys() == inventory.keys():
+        active = next(i for i in inventory if inventory[i])
+        result.update(slots[active], active_map=active + 1)
+    elif len(slots) == 1 and not inventory:
+        # Older firmware may not report MAPL. Keep the image, never infer a command target.
+        result.update(next(iter(slots.values())), zone_ids=[])
+    return result
+
+
+def _render_lawn(lawn, batch):
+    try:
         groups = []
         zone_ids = set()
         for key in ("mowingAreas", "forbiddenAreas", "paths"):
@@ -60,7 +88,14 @@ def render_map(batch):
         width, height = max(xs) - left, max(ys) - top
         if max(map(abs, (*xs, *ys))) > 1_000_000 or min(width, height) <= 0:
             raise ValueError
-    except (ValueError, KeyError, IndexError, TypeError, OverflowError, RecursionError) as exc:
+    except (
+        ValueError,
+        KeyError,
+        IndexError,
+        TypeError,
+        OverflowError,
+        RecursionError,
+    ) as exc:
         raise CloudError("Invalid map") from exc
 
     scale = min(1110 / width, 1000 / height)
@@ -81,13 +116,8 @@ def render_map(batch):
     # MOVA sometimes clears the first chunk but leaves a partial saved trail.
     # Keep complete coordinate pairs, never join over a pen-up marker.
     try:
-        # M_PATH has no slot identifier, so only draw it when one slot is
-        # populated; otherwise it can belong to the other yard.
-        if len(non_empty) > 1:
-            trail = ""
-        else:
-            head, tail = _parts(batch, "M_PATH")
-            trail = tail or head
+        head, tail = _parts(batch, "M_PATH")
+        trail = tail or head
     except (ValueError, TypeError, KeyError, OverflowError):
         trail = ""
     prev = None
@@ -128,9 +158,7 @@ def render_map(batch):
         "png": output.getvalue(),
         "mapped": round(area, 2),
         "zones": len(zones),
-        # A zone number alone does not identify the map being mowed. Keep
-        # commands available only when one populated slot is unambiguous.
-        "zone_ids": sorted(zone_ids) if len(non_empty) == 1 else [],
+        "zone_ids": sorted(zone_ids),
         "exclusions": len(exclusions),
         "paths": len(links),
     }

@@ -25,6 +25,7 @@ ACTIONS = {"start": (5, 1), "stop": (5, 2), "dock": (5, 3), "pause": (5, 4)}
 # App task operations multiplexed on action 2.50, like the app's own controls.
 RESUME_TASK = 5
 ZONE_TASK = 102
+SWITCH_MAP = 200
 
 # Control.switchVideo, the app's camera on/off.
 CAMERA_TASK = 400
@@ -93,7 +94,12 @@ def _find_text(value, keys):
 
 class Cloud:
     def __init__(
-        self, session: ClientSession, headers: dict, email: str, password: str, local_cloud=False
+        self,
+        session: ClientSession,
+        headers: dict,
+        email: str,
+        password: str,
+        local_cloud=False,
     ):
         self.session = session
         self.headers = headers
@@ -364,10 +370,33 @@ class Cloud:
         if (
             item.get("r") != 0
             or item.get("t", kind) != kind
-            or not isinstance(item.get("d"), dict)
+            or not isinstance(item.get("d"), list if kind == "MAPL" else dict)
         ):
             return {}
         return item["d"]
+
+    async def map_inventory(self, did):
+        """Read the app's zero-based [index, current, created, backup, ...] rows."""
+        await self._route(did)
+        rows = await self._get_app_data(did, "MAPL")
+        if not isinstance(rows, list) or not 1 <= len(rows) <= 2:
+            return {}
+        seen = set()
+        inventory = {}
+        for row in rows:
+            if (
+                not isinstance(row, list)
+                or len(row) < 4
+                or any(type(v) is not int or v not in (0, 1) for v in row[:3])
+                or row[0] in seen
+                or (row[1] and not row[2])
+            ):
+                return {}
+            index, current, created = row[:3]
+            seen.add(index)
+            if created:
+                inventory[index] = bool(current)
+        return inventory if sum(inventory.values()) == 1 else {}
 
     @staticmethod
     def _acked(item):

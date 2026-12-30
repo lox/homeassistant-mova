@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import time
+from contextlib import asynccontextmanager
 from datetime import timedelta
 
 from aiohttp import ClientSession, TCPConnector
@@ -11,6 +12,7 @@ from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     ConfigEntryError,
+    HomeAssistantError,
     ServiceValidationError,
 )
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -40,6 +42,7 @@ PLATFORMS = [
     Platform.SENSOR,
     Platform.BINARY_SENSOR,
     Platform.IMAGE,
+    Platform.SELECT,
     Platform.BUTTON,
     Platform.CAMERA,
 ]
@@ -100,7 +103,10 @@ async def async_setup_entry(hass, entry):
             data = await client.read(entry.unique_id)
             try:
                 batch = await client.map_data(entry.unique_id)
-                data.update(await hass.async_add_executor_job(render_map, batch))
+                inventory = await client.map_inventory(entry.unique_id)
+                data.update(
+                    await hass.async_add_executor_job(render_map, batch, inventory)
+                )
             except Rejected:
                 raise
             except CloudError:
@@ -130,6 +136,7 @@ async def async_setup_entry(hass, entry):
     )
     # Pushed values, with the moment they landed; see update().
     coordinator.live_overlay = {}
+    coordinator.map_lock = asyncio.Lock()
     await coordinator.async_config_entry_first_refresh()
     # Entities send commands through the same client the coordinator reads with.
     coordinator.client = client
@@ -185,6 +192,17 @@ async def async_unload_entry(hass, entry):
 
 class MovaEntity(CoordinatorEntity):
     _attr_has_entity_name = True
+
+    @asynccontextmanager
+    async def map_command(self):
+        # Don't queue a start behind a switch: the target lawn could change.
+        if self.coordinator.map_lock.locked():
+            raise HomeAssistantError("Another map or mowing command is in progress")
+        async with self.coordinator.map_lock:
+            await self.coordinator.async_refresh()
+            if not self.coordinator.last_update_success:
+                raise HomeAssistantError("Could not verify the mower state")
+            yield self.coordinator.data
 
     def __init__(self, entry, key):
         super().__init__(entry.runtime_data)

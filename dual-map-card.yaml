@@ -1,0 +1,76 @@
+type: vertical-stack
+cards:
+  - type: glance
+    entities:
+      - entity: lawn_mower.lidax_ultra_2000_awd
+        name: Mower
+      - entity: sensor.lidax_ultra_2000_awd_battery
+        name: Battery
+      - entity: sensor.lidax_ultra_2000_awd_active_map
+        name: Active map
+        icon: mdi:map-check
+      - entity: sensor.lidax_ultra_2000_awd_mapped_area
+        name: Active area
+        icon: mdi:grass
+  - type: horizontal-stack
+    cards:
+      - type: vertical-stack
+        cards:
+          - type: heading
+            heading: Map 1
+          - type: picture-entity
+            entity: image.lidax_ultra_2000_awd_map_1
+            show_name: false
+            show_state: false
+            fit_mode: contain
+      - type: vertical-stack
+        cards:
+          - type: heading
+            heading: Map 2
+          - type: picture-entity
+            entity: image.lidax_ultra_2000_awd_map_2
+            show_name: false
+            show_state: false
+            fit_mode: contain
+  - type: conditional
+    conditions:
+      - entity: select.lidax_ultra_2000_awd_mowing_map
+        state_not: unavailable
+    card:
+      type: entities
+      entities:
+        - entity: select.lidax_ultra_2000_awd_mowing_map
+          name: Switch lawn
+  - type: conditional
+    conditions:
+      - entity: select.lidax_ultra_2000_awd_mowing_map
+        state: unavailable
+    card:
+      type: markdown
+      content: Switch lawns when the mower is docked and both maps are confirmed.
+  - type: conditional
+    conditions:
+      - entity: sensor.lidax_ultra_2000_awd_active_map
+        state: '1'
+    card:
+      type: entities
+      title: Map 1
+      entities:
+        - entity: button.lidax_ultra_2000_awd_mow_zone_1
+          name: Mow zone 1
+        - entity: button.lidax_ultra_2000_awd_mow_zone_2
+          name: Mow zone 2
+        - entity: button.lidax_ultra_2000_awd_mow_zone_3
+          name: Mow zone 3
+        - entity: button.lidax_ultra_2000_awd_mow_zone_4
+          name: Mow zone 4
+  - type: conditional
+    conditions:
+      - entity: sensor.lidax_ultra_2000_awd_active_map
+        state: '2'
+    card:
+      type: entities
+      title: Map 2
+      entities:
+        - entity: button.lidax_ultra_2000_awd_map_2_mow_zone_1
+          name: Mow zone 1

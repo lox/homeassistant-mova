@@ -15,6 +15,7 @@ from homeassistant.const import SIGNAL_STRENGTH_DECIBELS_MILLIWATT as DBM
 from . import MovaEntity
 
 SENSORS = {
+    "active_map": ("Active map", None, None),
     "battery": ("Battery", PERCENTAGE, SensorDeviceClass.BATTERY),
     "wifi": ("Wi-Fi signal", DBM, SensorDeviceClass.SIGNAL_STRENGTH),
     "cellular": ("Cellular signal", DBM, SensorDeviceClass.SIGNAL_STRENGTH),

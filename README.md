@@ -41,13 +41,21 @@ Enable `commands` on the add-on before testing start/pause/dock or zones, and `c
 
 Edit a dashboard, select **Add card → Manual** and paste [mower-card.yaml](mower-card.yaml). Replace every example entity ID with the corresponding ID from the MOVA device if they differ. The Controls section lists one button per zone of this four-zone lawn; edit the list to match your own zones. The card uses built-in Home Assistant cards. Anyone who can view the map image can see the layout of your yard.
 
-Green shows mowing zones, red marks no-go areas and orange lines connect zones. Blue lines show the saved track, which can be incomplete or from a previous run. Blank areas don't prove the mower missed them. The card doesn't track live position. It needs one populated polygon map. Missing or ambiguous maps show **Map unavailable**.
+Green shows mowing zones, red marks no-go areas and orange lines connect zones. Blue lines show the saved track, which can be incomplete or from a previous run. The card doesn't track live position. With two lawns the track is hidden because MOVA doesn't identify which lawn it belongs to.
+
+### Two lawns
+
+Use [dual-map-card.yaml](dual-map-card.yaml) to see both lawns side by side. Adjust the example's four Map 1 buttons and one Map 2 button to match your zones. Each image exposes `mapped` (m²), `zones`, `zone_ids`, `exclusions` and `paths`. The original mowing image and area counters follow the active map. If MOVA can't confirm which lawn is active, both saved images remain visible when available, but the active map and zone controls are unavailable.
+
+**Switch lawn** changes the mower's actual map, including the schedules and settings MOVA applies to it. It doesn't start mowing or move the mower between lawns. Only switch when the dock is valid for the target map. With separate docks, follow MOVA's instructions for moving the mower. The selector requires a docked mower and checks the result against the mower's map list. If it fails, check MOVAhome before continuing.
+
+For an automation, call `select.select_option` on `select.lidax_ultra_2000_awd_mowing_map` with `option: Map 2` or `option: Map 1`. Require `sensor.lidax_ultra_2000_awd_active_map` to match (`"2"` or `"1"`) before pressing that lawn's button. Don't continue on error or switch from MOVAhome at the same time. The mower accepts zone numbers without a map ID, so the check and command cannot be atomic.
 
 ## Control the mower
 
 The mower entity supports the standard lawn mower services `start_mowing`, `pause` and `dock`, which also appear as buttons in the entity's dialog and on the card. Starting a paused mower resumes its task where it stopped. Docking first stops any running task, waits for the mower to settle, then sends it home. Commands await the mower's own acknowledgement and fail the service call when the mower does not confirm.
 
-Each saved map zone also gets a **Mow zone N** button, which starts mowing that zone only. The buttons come from the zone ids in the saved map: they appear once the map first reads, and new zones gain buttons as the map grows. Zone ids are the map's zone numbering, matching the app.
+Each saved zone gets a button. **Mow zone N** stays bound to Map 1. **Map 2 mow zone N** targets the second lawn, even when both lawns have a zone 1. Only the active lawn's buttons are available. A press rechecks the map and zone before sending a command.
 
 ## Watch the camera live
 

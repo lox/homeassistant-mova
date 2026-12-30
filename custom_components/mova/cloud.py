@@ -396,7 +396,8 @@ class Cloud:
             seen.add(index)
             if created:
                 inventory[index] = bool(current)
-        return inventory if sum(inventory.values()) == 1 else {}
+        # Created slots still matter when the current flags disagree.
+        return inventory
 
     @staticmethod
     def _acked(item):

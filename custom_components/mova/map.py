@@ -32,15 +32,15 @@ def render_map(batch, inventory, was_dual=False):
             for item in json.loads(part)
         ]
         non_empty = [m for m in maps if m["mowingAreas"]["value"]]
-        dual = len(non_empty) > 1 or len(inventory) > 1 or was_dual
+        dual = len(non_empty) > 1 or len(inventory) > 1
         if len(non_empty) == 1 and "mapIndex" not in non_empty[0]:
             # Only a single confirmed inventory row identifies an unnumbered lawn.
-            if len(inventory) != 1:
+            if was_dual or len(inventory) != 1 or not any(inventory.values()):
                 return {
-                    **_render_lawn(non_empty[0], {} if dual else batch),
+                    **_render_lawn(non_empty[0], {} if dual or was_dual else batch),
                     "maps": {},
                     "zone_ids": [],
-                    "dual": dual,
+                    "dual": dual or was_dual,
                 }
             non_empty[0]["mapIndex"] = next(iter(inventory))
         lawns = {}
@@ -62,21 +62,21 @@ def render_map(batch, inventory, was_dual=False):
     ) as exc:
         raise CloudError("Invalid map") from exc
 
-    confirmed = lawns.keys() == inventory.keys()
-    track = (
-        batch if len(lawns) == 1 and (confirmed or (not dual and not inventory)) else {}
-    )
+    confirmed = lawns.keys() == inventory.keys() and sum(inventory.values()) == 1
+    track = batch if not was_dual and not dual and (confirmed or not inventory) else {}
     slots = {}
     for index, lawn in lawns.items():
         try:
             slots[index] = _render_lawn(lawn, track)
         except CloudError:
             continue  # A broken boundary must not hide the other lawn.
-    result = {"maps": slots, "dual": dual}
+    result = {"maps": slots}
+    if dual:
+        result["dual"] = True
     if confirmed and len(slots) == len(lawns):
         active = next(i for i in inventory if inventory[i])
-        result.update(slots[active], active_map=active + 1, dual=len(slots) == 2)
-    elif len(slots) == 1 and not inventory and not dual:
+        result.update(slots[active], dual=dual)
+    elif len(slots) == 1 and not inventory and not dual and not was_dual:
         # Older firmware may not report MAPL. Keep the image, never infer a command target.
         result.update(next(iter(slots.values())), zone_ids=[])
     return result

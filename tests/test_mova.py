@@ -135,8 +135,11 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
         "forbiddenAreas": {"value": []},
         "paths": {"value": []},
     }
+    legacy = lawn.copy()
+    del legacy["mapIndex"]
+    empty = {"mowingAreas": {"value": []}}
     batch = {
-        "MAP.0": json.dumps([json.dumps(lawn)]),
+        "MAP.0": json.dumps([json.dumps(legacy), json.dumps(empty)]),
         "M_PATH.0": "[[100,200],[400,200],[32767,-32768],[600,200],[900,200]]",
     }
     extras = {
@@ -361,6 +364,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             )
             (button,) = hass.states.async_all("button")
             assert button.entity_id == "button.lidax_ultra_2000_awd_mow_zone_1"
+            assert button.state != "unavailable"
             assert battery.attributes["unit_of_measurement"] == "%"
 
             def check(activity, percent):
@@ -688,12 +692,16 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                     await async_get_image(hass, first)
                 ).content == second_png.content
                 assert hass.states.get(selector).state == "unavailable"
+                assert hass.states.get(prefix + "active_map").state == "2"
+            await call("lawn_mower", "start_mowing", mower.entity_id)
+            assert commands[-1] == {"did": "42", "siid": 5, "aiid": 1, "in": []}
+            extras["MAPL"] = single
+            batch["MAP.0"] = json.dumps([json.dumps(lawn)])
+            await entry.runtime_data.async_refresh()
+            assert (await async_get_image(hass, first)).content == second_png.content
             batch.pop("M_PATH.0")
             extras["MAPL"] = []
-            # Older snapshots can omit the slot number, even beside an empty slot.
-            legacy = lawn.copy()
-            del legacy["mapIndex"]
-            empty = {"mowingAreas": {"value": []}}
+            # An unnumbered snapshot after a deletion could be the old lawn.
             batch["MAP.0"] = json.dumps([json.dumps(legacy), json.dumps(empty)])
             await entry.runtime_data.async_refresh()
             assert hass.states.get(image.entity_id).attributes["mapped"] == 100
@@ -701,7 +709,7 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             assert hass.states.get(prefix + "active_map").state == "unknown"
             extras["MAPL"] = single
             await entry.runtime_data.async_refresh()
-            assert hass.states.get(button.entity_id).state != "unavailable"
+            assert hass.states.get(button.entity_id).state == "unavailable"
             assert hass.states.get(prefix + "active_map").state == "1"
             batch["MAP.0"] = json.dumps([json.dumps(grown)])
 
@@ -897,12 +905,23 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             assert len(logins) == 6
             (reauth,) = flow.async_progress_by_handler("mova")
             assert reauth["context"]["source"] == "reauth"
+            # A new coordinator has no previous dual-map poll to protect it.
+            extras["MAPL"] = [[0, 0, 1, 1], [1, 0, 1, 1]]
+            batch.pop("MAP.0")
             serve[0] = lambda: web.json_response(reading(3, 51))
             result = await flow.async_configure(reauth["flow_id"], ACCOUNT)
             await hass.async_block_till_done()
             assert result["reason"] == "reauth_successful"
             assert len(logins) == 7
             check("paused", "51")
+            before = len(commands)
+            with pytest.raises(HomeAssistantError, match="active lawn"):
+                await call("lawn_mower", "start_mowing", mower.entity_id)
+            assert len(commands) == before
+            extras["MAPL"] = dual
+            await entry.runtime_data.async_refresh()
+            await call("lawn_mower", "start_mowing", mower.entity_id)
+            assert commands[-1]["in"] == [{"m": "a", "p": 0, "o": 5}]
             await hass.config_entries.async_unload(entry.entry_id)
             assert entry.state is config_entries.ConfigEntryState.NOT_LOADED
             with pytest.raises(ServiceValidationError, match="exactly one"):

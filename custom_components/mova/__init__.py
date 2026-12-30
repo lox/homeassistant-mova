@@ -104,16 +104,23 @@ async def async_setup_entry(hass, entry):
             # Retain dual-map knowledge across incomplete polls until a single
             # lawn is confirmed by both the snapshot and the mower.
             data["dual"] = (coordinator.data or {}).get("dual", False)
+            data["seen_dual"] = (coordinator.data or {}).get("seen_dual", False)
             try:
                 inventory = await client.map_inventory(entry.unique_id)
                 if len(inventory) == 2:
                     data["dual"] = True
+                    data["seen_dual"] = True
+                if sum(inventory.values()) == 1:
+                    data["active_map"] = next(
+                        i + 1 for i, active in inventory.items() if active
+                    )
                 batch = await client.map_data(entry.unique_id)
                 data.update(
                     await hass.async_add_executor_job(
-                        render_map, batch, inventory, data["dual"]
+                        render_map, batch, inventory, data["seen_dual"]
                     )
                 )
+                data["seen_dual"] |= data["dual"]
             except Rejected:
                 raise
             except CloudError:

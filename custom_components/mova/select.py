@@ -29,6 +29,7 @@ class MowingMap(MovaEntity, SelectEntity):
         return (
             super().available
             and len(data.get("maps", {})) == 2
+            and "png" in data
             and self.current_option is not None
             and data.get("activity") in (6, 13)
         )

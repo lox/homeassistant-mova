@@ -32,9 +32,12 @@ def render_map(batch, inventory):
             for item in json.loads(part)
         ]
         non_empty = [m for m in maps if m["mowingAreas"]["value"]]
+        if len(non_empty) == 1 and "mapIndex" not in non_empty[0]:
+            # A legacy lawn is drawable, but has no verified slot for commands.
+            return {**_render_lawn(non_empty[0], batch), "maps": {}, "zone_ids": []}
         slots = {}
         for lawn in non_empty:
-            index = lawn.get("mapIndex", 0 if len(maps) == 1 else None)
+            index = lawn["mapIndex"]
             if type(index) is not int or index not in (0, 1) or index in slots:
                 raise ValueError
             slots[index] = _render_lawn(lawn, batch if len(non_empty) == 1 else {})

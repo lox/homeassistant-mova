@@ -66,11 +66,12 @@ class Mower(MovaEntity, LawnMowerEntity):
             activity = data.get("activity")
             if activity == 1:
                 return
-            if (
-                not expected
-                or data.get("active_map") != expected
-                or activity not in (2, 3, 6, 13)
-            ):
+            # Start and resume target the mower's current lawn without a zone ID.
+            current = data.get("active_map")
+            changed = (
+                expected is not None and current is not None and current != expected
+            )
+            if changed or activity not in (2, 3, 6, 13):
                 raise HomeAssistantError(
                     "Check the active lawn and mower state before starting"
                 )

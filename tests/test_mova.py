@@ -544,10 +544,15 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
                 )
                 await hass.async_block_till_done()
 
+            # Standard commands still work without inventory or a map snapshot.
+            extras["MAPL"] = []
             await call("lawn_mower", "start_mowing", mower.entity_id)
+            extras["MAPL"] = single
+            snapshot = batch.pop("MAP.0")
             serve[0] = lambda: web.json_response(reading(3, 51))
             await entry.runtime_data.async_refresh()
             await call("lawn_mower", "start_mowing", mower.entity_id)
+            batch["MAP.0"] = snapshot
             serve[0] = lambda: web.json_response(reading(1, 73))
             await entry.runtime_data.async_refresh()
             await call("lawn_mower", "pause", mower.entity_id)
@@ -665,6 +670,15 @@ async def test_mower(tmp_path, caplog, unused_tcp_port):
             for entity in (selector, image.entity_id, button.entity_id, other):
                 assert hass.states.get(entity).state == "unavailable"
             extras["MAPL"] = single
+            # Older snapshots can omit the slot number, even beside an empty slot.
+            legacy = lawn.copy()
+            del legacy["mapIndex"]
+            empty = {"mowingAreas": {"value": []}}
+            batch["MAP.0"] = json.dumps([json.dumps(legacy), json.dumps(empty)])
+            await entry.runtime_data.async_refresh()
+            assert hass.states.get(image.entity_id).attributes["mapped"] == 100
+            assert hass.states.get(button.entity_id).state == "unavailable"
+            assert hass.states.get(prefix + "active_map").state == "unknown"
             batch["MAP.0"] = json.dumps([json.dumps(grown)])
 
             # The camera entity captures on demand through the lazy FLV
